@@ -209,6 +209,25 @@ impl<'a> HookWriter<'a> {
         }
     }
 
+    /// Like [`Hook::create_save_registers`], but uses this writer's arena
+    /// and patcher.
+    ///
+    /// # Safety
+    /// `target` must point to the start of a function.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn create_save_registers(
+        &self,
+        target: *mut u8,
+        dispatch: SavedRegsDispatch,
+    ) -> Result<Hook<'a>> {
+        SAVE_REGISTERS_DISPATCH.store(dispatch as usize, std::sync::atomic::Ordering::Release);
+        let target = NonNull::new(target as *mut c_void)
+            .ok_or(HookingError::InvalidTarget(target as *const _))?;
+        let destination = NonNull::new(save_registers_trampoline as *mut c_void)
+            .expect("function pointer is not null");
+        unsafe { self.create_hook(target, destination) }
+    }
+
     pub unsafe fn create_hook_by_name(
         &self,
         module: Option<&CStr>,
@@ -434,20 +453,28 @@ mod save_registers {
     }
 
     /// Shim called from the naked trampoline. Reads the real dispatch fn
-    /// from the atomic and forwards the call.
+    /// from the atomic and forwards the call. Any panic is caught so it
+    /// cannot unwind through the naked trampoline (which has no unwind
+    /// info and would abort the process).
     extern "C" fn save_registers_dispatch_shim(
         original: usize,
         int_regs: *mut u64,
         sse_regs: *mut [u8; 16],
         result: *mut DispatchResult,
     ) {
-        let dispatch_addr = SAVE_REGISTERS_DISPATCH.load(std::sync::atomic::Ordering::Acquire);
-        if dispatch_addr == 0 {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dispatch_addr =
+                SAVE_REGISTERS_DISPATCH.load(std::sync::atomic::Ordering::Acquire);
+            if dispatch_addr == 0 {
+                unsafe { *result = DispatchResult::passthrough() };
+                return;
+            }
+            let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(dispatch_addr) };
+            dispatch(original, int_regs, sse_regs, result);
+        }));
+        if outcome.is_err() {
             unsafe { *result = DispatchResult::passthrough() };
-            return;
         }
-        let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(dispatch_addr) };
-        dispatch(original, int_regs, sse_regs, result);
     }
 
     /// Naked trampoline for [`Hook::create_save_registers`]. Saves all
