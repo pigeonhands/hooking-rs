@@ -14,8 +14,31 @@ struct HookArgs {
     method: String,
 }
 
+/// Which kind of hook a macro creates.
+enum Kind {
+    /// A `hooking::Hook`, which can call the original function.
+    Hook,
+    /// A `hooking::MiniHook`, which replaces the function outright.
+    Mini,
+}
+
+/// Hook `method` in `lib` (or any loaded module) with the annotated function,
+/// using a `hooking::Hook`. Generates a module of the same name with
+/// `original_function`, `enable_hook`, `disable_hook` and `get_hook`.
 #[proc_macro_attribute]
 pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(attr, item, Kind::Hook)
+}
+
+/// Like `#[hook]`, but uses a `hooking::MiniHook`: the target jumps straight
+/// to the annotated function, and the original can't be called, so the
+/// generated module has no `original_function`.
+#[proc_macro_attribute]
+pub fn mini_hook(attr: TokenStream, item: TokenStream) -> TokenStream {
+    expand(attr, item, Kind::Mini)
+}
+
+fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
     let args: HookArgs = match syn::parse(attr) {
         Ok(v) => v,
         Err(e) => {
@@ -54,19 +77,13 @@ pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
         #abi fn(#(#inputs),*) #output
     };
 
-    let macro_out = quote! {
-        #func
+    let hook_type = match kind {
+        Kind::Hook => quote! { ::hooking::Hook<'static> },
+        Kind::Mini => quote! { ::hooking::MiniHook<'static> },
+    };
 
-
-        #vis mod #func_name {
-            use ::hooking::error::Result;
-            use ::hooking::__macro_support;
-
-            static __HOOK: __macro_support::StaticHook = __macro_support::StaticHook::new();
-
-            pub type FunctionSignature = #fn_ptr_type;
-
-
+    let original_function = match kind {
+        Kind::Hook => quote! {
             /// The hooked function's original code, which can be called while
             /// the hook is applied.
             ///
@@ -76,6 +93,23 @@ pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
                     std::mem::transmute(f.as_ptr())
                 })
             }
+        },
+        Kind::Mini => quote! {},
+    };
+
+    let macro_out = quote! {
+        #func
+
+
+        #vis mod #func_name {
+            use ::hooking::error::Result;
+            use ::hooking::__macro_support;
+
+            static __HOOK: __macro_support::StaticHook<#hook_type> = __macro_support::StaticHook::new();
+
+            pub type FunctionSignature = #fn_ptr_type;
+
+            #original_function
 
             pub unsafe fn enable_hook() -> Result<()> {
                 unsafe {__macro_support::enable_hook(&__HOOK) }
@@ -85,7 +119,7 @@ pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
                 unsafe { __macro_support::disable_hook(&__HOOK) }
             }
 
-            pub fn get_hook() -> Result<__macro_support::StaticHookGuard> {
+            pub fn get_hook() -> Result<__macro_support::StaticHookGuard<#hook_type>> {
                 unsafe { __macro_support::get_hook(&__HOOK) }
             }
 

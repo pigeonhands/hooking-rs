@@ -1,71 +1,131 @@
-use crate::Hook;
 use crate::error::{HookingError, Result};
+use crate::{Hook, MiniHook};
 use std::ffi::{CStr, c_void};
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+/// A kind of hook the hook macros can create: [`Hook`] for `#[hook]` and
+/// [`MiniHook`] for `#[mini_hook]`.
+pub trait MacroHookKind: Sized {
+    /// # Safety
+    /// As for [`Hook::by_name`] or [`MiniHook::by_name`].
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self>;
+
+    /// The original function, if this kind of hook can call it.
+    fn original_function(&self) -> Option<NonNull<c_void>>;
+
+    /// # Safety
+    /// As for [`Hook::apply_hook`].
+    unsafe fn apply_hook(&mut self) -> Result<()>;
+
+    /// # Safety
+    /// As for [`Hook::remove_hook`].
+    unsafe fn remove_hook(&mut self) -> Result<()>;
+}
+
+impl MacroHookKind for Hook<'static> {
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+        unsafe { Hook::by_name(module, symbol, destination) }
+    }
+
+    fn original_function(&self) -> Option<NonNull<c_void>> {
+        Some(Hook::original_function(self))
+    }
+
+    unsafe fn apply_hook(&mut self) -> Result<()> {
+        unsafe { Hook::apply_hook(self) }
+    }
+
+    unsafe fn remove_hook(&mut self) -> Result<()> {
+        unsafe { Hook::remove_hook(self) }
+    }
+}
+
+impl MacroHookKind for MiniHook<'static> {
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+        unsafe { MiniHook::by_name(module, symbol, destination) }
+    }
+
+    fn original_function(&self) -> Option<NonNull<c_void>> {
+        None
+    }
+
+    unsafe fn apply_hook(&mut self) -> Result<()> {
+        unsafe { MiniHook::apply_hook(self) }
+    }
+
+    unsafe fn remove_hook(&mut self) -> Result<()> {
+        unsafe { MiniHook::remove_hook(self) }
+    }
+}
+
 #[derive(Debug)]
 #[repr(transparent)]
-pub struct MacroHook(Hook<'static>);
+pub struct MacroHook<H = Hook<'static>>(H);
 
-unsafe impl Send for MacroHook {}
-unsafe impl Sync for MacroHook {}
-impl DerefMut for MacroHook {
+unsafe impl<H> Send for MacroHook<H> {}
+unsafe impl<H> Sync for MacroHook<H> {}
+impl<H> DerefMut for MacroHook<H> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.0
     }
 }
 
-impl Deref for MacroHook {
-    type Target = Hook<'static>;
+impl<H> Deref for MacroHook<H> {
+    type Target = H;
 
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-/// The hook created by a `#[hook]`, set once when the program starts.
-pub struct StaticHook(OnceLock<Initialized>);
+/// The hook created by a `#[hook]` or `#[mini_hook]`, set once when the
+/// program starts.
+pub struct StaticHook<H = Hook<'static>>(OnceLock<Initialized<H>>);
 
-struct Initialized {
-    hook: Mutex<MacroHook>,
+struct Initialized<H> {
+    hook: Mutex<MacroHook<H>>,
     /// Kept outside the mutex so hooks can read it without locking.
-    original_function: usize,
+    original_function: Option<NonNull<c_void>>,
 }
 
-impl StaticHook {
+// The original function is only ever called, never written through.
+unsafe impl<H> Send for Initialized<H> {}
+unsafe impl<H> Sync for Initialized<H> {}
+
+impl<H> StaticHook<H> {
     pub const fn new() -> Self {
         Self(OnceLock::new())
     }
 
-    fn hook(&'static self) -> Result<StaticHookGuard> {
+    fn hook(&'static self) -> Result<StaticHookGuard<H>> {
         let initialized = self.0.get().ok_or(HookingError::NotHooked)?;
         Ok(initialized.hook.lock().unwrap())
     }
 }
 
-impl Default for StaticHook {
+impl<H> Default for StaticHook<H> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-pub type StaticHookGuard = MutexGuard<'static, MacroHook>;
+pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, MacroHook<H>>;
 
-/// Called by `#[hook]` when the program starts.
+/// Called by `#[hook]` and `#[mini_hook]` when the program starts.
 ///
 /// # Safety
-/// As for [`Hook::by_name`].
-pub unsafe fn init_hook(
-    static_hook: &StaticHook,
+/// As for [`MacroHookKind::by_name`].
+pub unsafe fn init_hook<H: MacroHookKind>(
+    static_hook: &StaticHook<H>,
     module: Option<&CStr>,
     symbol: &CStr,
     destination: *mut u8,
 ) {
-    let hook = unsafe { Hook::by_name(module, symbol, destination).unwrap() };
+    let hook = unsafe { H::by_name(module, symbol, destination).unwrap() };
     let initialized = Initialized {
-        original_function: hook.original_function().as_ptr() as usize,
+        original_function: hook.original_function(),
         hook: Mutex::new(MacroHook(hook)),
     };
 
@@ -74,26 +134,25 @@ pub unsafe fn init_hook(
     }
 }
 
-pub fn original_function(static_hook: &StaticHook) -> Option<NonNull<c_void>> {
-    let initialized = static_hook.0.get()?;
-    NonNull::new(initialized.original_function as *mut c_void)
+pub fn original_function<H>(static_hook: &StaticHook<H>) -> Option<NonNull<c_void>> {
+    static_hook.0.get()?.original_function
 }
 
 /// # Safety
 /// As for [`Hook::apply_hook`].
-pub unsafe fn enable_hook(static_hook: &'static StaticHook) -> Result<()> {
+pub unsafe fn enable_hook<H: MacroHookKind>(static_hook: &'static StaticHook<H>) -> Result<()> {
     unsafe { static_hook.hook()?.apply_hook() }
 }
 
 /// # Safety
 /// As for [`Hook::remove_hook`].
-pub unsafe fn disable_hook(static_hook: &'static StaticHook) -> Result<()> {
+pub unsafe fn disable_hook<H: MacroHookKind>(static_hook: &'static StaticHook<H>) -> Result<()> {
     unsafe { static_hook.hook()?.remove_hook() }
 }
 
 /// # Safety
 /// The returned hook must not be applied or removed in ways that break the
 /// requirements of [`Hook::apply_hook`] and [`Hook::remove_hook`].
-pub unsafe fn get_hook(static_hook: &'static StaticHook) -> Result<StaticHookGuard> {
+pub unsafe fn get_hook<H>(static_hook: &'static StaticHook<H>) -> Result<StaticHookGuard<H>> {
     static_hook.hook()
 }

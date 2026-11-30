@@ -10,7 +10,7 @@ cfg_select! {
     feature = "macros" => {
         mod macros;
 
-        pub use hooking_macros::hook;
+        pub use hooking_macros::{hook, mini_hook};
         pub mod __macro_support {
             pub use super::macros::*;
         }

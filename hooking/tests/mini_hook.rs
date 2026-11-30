@@ -101,3 +101,29 @@ fn far_destinations_go_through_a_thunk() {
         assert!(hook.data.thunk_data.is_none());
     }
 }
+
+/// `#[mini_hook]` replaces libc's `getpid`, which `std::process::id` calls.
+#[cfg(target_os = "linux")]
+mod mini_hook_macro {
+    use hooking::mini_hook;
+
+    const FAKE_PID: u32 = 4242;
+
+    #[mini_hook(method = "getpid")]
+    extern "C" fn fake_getpid() -> std::ffi::c_int {
+        FAKE_PID as std::ffi::c_int
+    }
+
+    #[test]
+    fn replaces_getpid() {
+        let real = std::process::id();
+        assert_ne!(real, FAKE_PID);
+
+        unsafe { fake_getpid::enable_hook().unwrap() };
+        let hooked = std::process::id();
+        unsafe { fake_getpid::disable_hook().unwrap() };
+
+        assert_eq!(hooked, FAKE_PID);
+        assert_eq!(std::process::id(), real);
+    }
+}
