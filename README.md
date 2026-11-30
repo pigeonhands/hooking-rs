@@ -26,6 +26,7 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 - **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
 - **`original_function_ptr`** (x86_64): a hook can get its original function from registers, with no global state.
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
+- **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
 - **Save-registers hooks** (x86_64): one dispatch function reads and rewrites any hooked function's arguments, without knowing its signature.
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
@@ -99,6 +100,25 @@ Or without the macro:
 let mut hook = unsafe { MiniHook::create(roll_dice as *mut u8, loaded_dice as *mut u8)? };
 let original = hook.original_function(); // store it where loaded_dice can read it
 unsafe { hook.apply_hook()? };
+```
+
+### Work with any kind of hook
+
+`Hook` and `MiniHook` both implement `HookKind`, which has their constructors and their
+operations (`apply_hook`, `remove_hook`, `original_function`, `is_applied`, `target`).
+
+```rust
+fn create<H: HookKind>(target: GreetFn, detour: GreetFn) -> H {
+    unsafe { H::create(target as *mut u8, detour as *mut u8).unwrap() }
+}
+
+let mut hooks: Vec<Box<dyn HookKind>> = vec![
+    Box::new(create::<Hook>(hello, loud_hello)),
+    Box::new(create::<MiniHook>(goodbye, loud_goodbye)),
+];
+for hook in &mut hooks {
+    unsafe { hook.apply_hook()? };
+}
 ```
 
 ### Inspect and rewrite arguments without knowing the signature (linux x86_64)
@@ -192,6 +212,7 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
 | `mini_hook` | all | `MiniHook::create`, calling the original through `original_function()` |
 | `mini_hook_macro` | linux | `#[mini_hook]` on libc's `getpid`, calling the original |
+| `hook_kind` | all | Creating a `Hook` and a `MiniHook` generically, and managing them together as `Box<dyn HookKind>` |
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
 | `save_registers` | linux x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
