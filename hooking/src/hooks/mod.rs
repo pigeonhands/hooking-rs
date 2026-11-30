@@ -12,9 +12,11 @@ use crate::sys;
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 
+mod kind;
 mod mini;
 mod patch_state;
 
+pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
 use self::patch_state::PatchState;
 
@@ -110,6 +112,11 @@ impl<'a> Hook<'a> {
     /// called while the hook is applied.
     pub fn original_function(&self) -> NonNull<c_void> {
         NonNull::from(self.data.original_fn_call_stub_data).cast()
+    }
+
+    /// Whether the hook is currently applied.
+    pub fn is_applied(&self) -> bool {
+        self.state.is_applied()
     }
 
     /// Patch the target so calls to it run the hook. Does nothing if the

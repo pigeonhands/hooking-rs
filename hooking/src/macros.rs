@@ -1,5 +1,5 @@
 use crate::error::{HookingError, Result};
-use crate::{Hook, MiniHook};
+use crate::{Hook, HookKind, MiniHook};
 use std::ffi::{CStr, c_void};
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
@@ -7,56 +7,21 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 /// A kind of hook the hook macros can create: [`Hook`] for `#[hook]` and
 /// [`MiniHook`] for `#[mini_hook]`.
-pub trait MacroHookKind: Sized {
+pub trait MacroHookKind: HookKind + Sized {
     /// # Safety
     /// As for [`Hook::by_name`] or [`MiniHook::by_name`].
     unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self>;
-
-    /// The hooked function's original code.
-    fn original_function(&self) -> NonNull<c_void>;
-
-    /// # Safety
-    /// As for [`Hook::apply_hook`].
-    unsafe fn apply_hook(&mut self) -> Result<()>;
-
-    /// # Safety
-    /// As for [`Hook::remove_hook`].
-    unsafe fn remove_hook(&mut self) -> Result<()>;
 }
 
 impl MacroHookKind for Hook<'static> {
     unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
         unsafe { Hook::by_name(module, symbol, destination) }
     }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        Hook::original_function(self)
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { Hook::apply_hook(self) }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { Hook::remove_hook(self) }
-    }
 }
 
 impl MacroHookKind for MiniHook<'static> {
     unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
         unsafe { MiniHook::by_name(module, symbol, destination) }
-    }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        MiniHook::original_function(self)
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { MiniHook::apply_hook(self) }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { MiniHook::remove_hook(self) }
     }
 }
 

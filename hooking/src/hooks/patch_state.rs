@@ -20,6 +20,10 @@ impl<'a> PatchState<'a> {
         }
     }
 
+    pub(super) fn is_applied(&self) -> bool {
+        self.is_applied
+    }
+
     /// Write `patch` over `target`, unless it is already applied.
     ///
     /// # Safety

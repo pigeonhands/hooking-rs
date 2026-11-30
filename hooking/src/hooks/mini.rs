@@ -76,6 +76,11 @@ impl<'a> MiniHook<'a> {
         NonNull::from(self.data.original_fn_call_stub_data).cast()
     }
 
+    /// Whether the hook is currently applied.
+    pub fn is_applied(&self) -> bool {
+        self.state.is_applied()
+    }
+
     /// Patch the target so calls to it run the destination. Does nothing if
     /// the hook is already applied.
     ///
