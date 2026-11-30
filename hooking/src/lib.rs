@@ -18,7 +18,7 @@ cfg_select! {
     _ => {}
 }
 
-pub use hooks::{Hook, HookData, HookWriter};
+pub use hooks::{Hook, HookData, HookWriter, MiniHook, MiniHookData};
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{

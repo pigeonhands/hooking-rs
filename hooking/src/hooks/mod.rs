@@ -12,7 +12,10 @@ use crate::sys;
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 
+mod mini;
 mod patch_state;
+
+pub use self::mini::{MiniHook, MiniHookData};
 use self::patch_state::PatchState;
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
