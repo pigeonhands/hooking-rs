@@ -9,7 +9,7 @@ type AddFn = extern "C" fn(a: i32, b: i32) -> i32;
 static ORIGINAL_ADD: OnceLock<AddFn> = OnceLock::new();
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn add_two_numbers_together(a: i32, b: i32) -> i32 {
+pub extern "C" fn add_two_numbers_together(a: i32, b: i32) -> i32 {
     println!("adding {a} + {b}");
     a + b
 }

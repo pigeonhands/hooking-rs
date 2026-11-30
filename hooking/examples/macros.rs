@@ -3,7 +3,7 @@ use std::ffi::CStr;
 use hooking::{self, hook};
 
 #[hook(method = "puts")]
-unsafe extern "C" fn hooked_puts(s: *const i8) -> libc::c_int {
+unsafe extern "C" fn hooked_puts(s: *const i8) -> std::ffi::c_int {
     let original_puts = unsafe {
         hooked_puts::original_function()
             .expect("hooked_puts must be invoked from hook for original_function to work")
