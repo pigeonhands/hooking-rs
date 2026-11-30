@@ -53,6 +53,10 @@ impl Default for StaticHook {
 
 pub type StaticHookGuard = MutexGuard<'static, MacroHook>;
 
+/// Called by `#[hook]` when the program starts.
+///
+/// # Safety
+/// As for [`Hook::by_name`].
 pub unsafe fn init_hook(
     static_hook: &StaticHook,
     module: Option<&CStr>,
@@ -75,14 +79,21 @@ pub fn original_function(static_hook: &StaticHook) -> Option<NonNull<c_void>> {
     NonNull::new(initialized.original_function as *mut c_void)
 }
 
+/// # Safety
+/// As for [`Hook::apply_hook`].
 pub unsafe fn enable_hook(static_hook: &'static StaticHook) -> Result<()> {
     unsafe { static_hook.hook()?.apply_hook() }
 }
 
+/// # Safety
+/// As for [`Hook::remove_hook`].
 pub unsafe fn disable_hook(static_hook: &'static StaticHook) -> Result<()> {
     unsafe { static_hook.hook()?.remove_hook() }
 }
 
+/// # Safety
+/// The returned hook must not be applied or removed in ways that break the
+/// requirements of [`Hook::apply_hook`] and [`Hook::remove_hook`].
 pub unsafe fn get_hook(static_hook: &'static StaticHook) -> Result<StaticHookGuard> {
     static_hook.hook()
 }

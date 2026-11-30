@@ -26,6 +26,12 @@ pub struct Hook<'a> {
 }
 
 impl Hook<'static> {
+    /// Create a hook on `symbol` in `module`, or in any loaded module when
+    /// `module` is `None`, using the default arena and patcher.
+    ///
+    /// # Safety
+    /// `symbol` must name a function, and `destination` must be a function
+    /// with the same signature and calling convention as it.
     pub unsafe fn by_name(
         module: Option<&CStr>,
         symbol: &CStr,
@@ -35,6 +41,12 @@ impl Hook<'static> {
         unsafe { hook_writer.create_hook_by_name(module, symbol, destination) }
     }
 
+    /// Create a hook on `target` using the default arena and patcher.
+    ///
+    /// # Safety
+    /// `target` must point to the start of a function that is at least as
+    /// long as the patch, and `destination` must be a function with the same
+    /// signature and calling convention as `target`.
     pub unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
         let hook_writer = HookWriter::from_static();
         unsafe {
@@ -95,6 +107,12 @@ impl<'a> Hook<'a> {
         NonNull::from(self.data.original_fn_call_stub_data).cast()
     }
 
+    /// Patch the target so calls to it run the hook. Does nothing if the
+    /// hook is already applied.
+    ///
+    /// # Safety
+    /// The target must still be the function the hook was created for, and
+    /// nothing else may patch the same bytes while this hook is applied.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
         if self.is_applied {
             return Ok(());
@@ -106,6 +124,12 @@ impl<'a> Hook<'a> {
         Ok(())
     }
 
+    /// Restore the target's original instructions. Does nothing if the hook
+    /// isn't applied.
+    ///
+    /// # Safety
+    /// The target's patched bytes must not have been changed by anything
+    /// else since the hook was applied.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
         if !self.is_applied {
             return Ok(());
@@ -226,6 +250,11 @@ impl<'a> HookWriter<'a> {
         unsafe { self.create_hook(target, destination) }
     }
 
+    /// Like [`Hook::by_name`], but uses this writer's arena and patcher.
+    ///
+    /// # Safety
+    /// `symbol` must name a function, and `destination` must be a function
+    /// with the same signature and calling convention as it.
     pub unsafe fn create_hook_by_name(
         &self,
         module: Option<&CStr>,
@@ -242,6 +271,12 @@ impl<'a> HookWriter<'a> {
         }
     }
 
+    /// Like [`Hook::create`], but uses this writer's arena and patcher.
+    ///
+    /// # Safety
+    /// `target` must point to the start of a function that is at least as
+    /// long as the patch, and `destination` must be a function with the same
+    /// signature and calling convention as `target`.
     pub unsafe fn create_hook(
         &self,
         target: NonNull<c_void>,
@@ -255,6 +290,13 @@ impl<'a> HookWriter<'a> {
         })
     }
 
+    /// Write a hook's trampoline and relocated original instructions into
+    /// the arena, without patching the target.
+    ///
+    /// # Safety
+    /// `target` must point to the start of a function that is at least as
+    /// long as the patch, and `destination_fn` must be a function with the same
+    /// signature and calling convention as `target`.
     pub unsafe fn write_hook_table(
         &self,
         target: NonNull<ffi::c_void>,

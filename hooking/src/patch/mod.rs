@@ -23,6 +23,10 @@ pub type DefaultPatcher = ProtectPatcher;
 
 pub trait PatchWriter: Debug + Send + Sync {
     /// Write `bytes` over the live code at `target`.
+    ///
+    /// # Safety
+    /// `target..target + bytes.len()` must be mapped code, and `bytes` must
+    /// leave it as valid instructions that start at instruction boundaries.
     unsafe fn write(&self, target: NonNull<u8>, bytes: &[u8]) -> Result<()>;
 }
 

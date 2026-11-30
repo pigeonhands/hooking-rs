@@ -25,6 +25,9 @@ pub struct ProtectGuard {
 }
 
 impl ProtectGuard {
+    /// # Safety
+    /// Every page covering `ptr..ptr + len` must be mapped, and no code may
+    /// rely on those pages keeping their protection until the guard drops.
     pub unsafe fn new(ptr: NonNull<u8>, len: usize, protection: Protection) -> Result<Self> {
         let page_size = sys::page_size();
         let (start, range_len) = sys::page_range(ptr.as_ptr() as usize, len);
