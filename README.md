@@ -21,6 +21,131 @@ Function hooking in rust
 
 A library for hooking and intercepting functions in rust for windows and linux, on x86_64 and x86.
 
+- **Hook by name or address**: `Hook::by_name` finds a symbol in a loaded module, `Hook::create` takes a function pointer.
+- **Call the original**: the overwritten instructions are relocated, so the original function still works while hooked.
+- **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
+- **`original_function_ptr`** (x86_64): a hook can get its original function from registers, with no global state.
+- **Mini hooks**: replace a function outright, for functions too short or unusual to relocate.
+- **Save-registers hooks** (x86_64): one dispatch function reads and rewrites any hooked function's arguments, without knowing its signature.
+- **Pluggable memory handling**: choose where hook code lives and how targets are patched.
+
+```toml
+[dependencies]
+hooking = "0.6"
+ctor = "1" # needed by the code #[hook] and #[mini_hook] generate
+```
+
+## Quick start
+
+```rust
+use hooking::hook;
+
+#[hook(method = "puts")]
+unsafe extern "C" fn hooked_puts(s: *const i8) -> std::ffi::c_int {
+    let original_puts = unsafe { hooked_puts::original_function().expect("the hook was created") };
+    original_puts(c"Yes, im hooked!".as_ptr())
+}
+
+fn main() {
+    unsafe { hooked_puts::enable_hook().unwrap() };
+    unsafe { libc::puts(c"Am i hooked?".as_ptr()) }; // prints "Yes, im hooked!"
+    unsafe { hooked_puts::disable_hook().unwrap() };
+}
+```
+
+Types in a hooked function's signature are copied into a generated module, so write them as
+full paths (`std::ffi::c_int`, not `c_int`).
+
+## Examples
+
+### Hook a function by address, and call the original
+
+On x86_64, `hooking::original_function_ptr()` returns the original function from inside the
+hook. Call it first, before anything else in the hook can overwrite the registers it reads.
+On x86, store `hook.original_function()` somewhere the hook can read it, such as a `OnceLock`.
+
+```rust
+extern "C" fn hooked_multiply(a: u64, b: u64) -> u64 {
+    let original = hooking::original_function_ptr().expect("called from the hook");
+    let original: extern "C" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(original.as_ptr()) };
+    original(a, b) + 1
+}
+
+let mut hook = unsafe { Hook::create(multiply as *mut u8, hooked_multiply as *mut u8)? };
+unsafe { hook.apply_hook()? };
+assert_eq!(multiply(6, 7), 43);
+unsafe { hook.remove_hook()? };
+```
+
+### Replace a function with a mini hook
+
+A `MiniHook` only writes a jump to the destination over the start of the target. Nothing is
+relocated, so it works on functions as short as the jump (usually 5 bytes), but the original
+can't be called while it is applied.
+
+```rust
+#[mini_hook(method = "getpid")]
+extern "C" fn fake_getpid() -> std::ffi::c_int {
+    1234
+}
+
+unsafe { fake_getpid::enable_hook()? };
+assert_eq!(std::process::id(), 1234);
+```
+
+Or without the macro:
+
+```rust
+let mut hook = unsafe { MiniHook::create(roll_dice as *mut u8, always_six as *mut u8)? };
+unsafe { hook.apply_hook()? };
+```
+
+### Inspect and rewrite arguments without knowing the signature (linux x86_64)
+
+```rust
+extern "C" fn dispatch(
+    original: usize,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+    result: *mut DispatchResult,
+) {
+    let regs = SavedRegs { int_regs, sse_regs };
+    let outcome = match regs.read_int(0) {
+        // Return a value of our own, without calling the original.
+        0 => DispatchResult::override_float(-1.0),
+        // Rewrite the first argument, then let the original run.
+        13 => {
+            regs.write_int(0, 12);
+            DispatchResult::passthrough()
+        }
+        // Call the original ourselves and change its result.
+        _ => {
+            let returned = unsafe { call_with_saved_regs(original, int_regs, sse_regs) };
+            DispatchResult::override_float(returned.float_val + 0.5)
+        }
+    };
+    unsafe { *result = outcome };
+}
+
+let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch)? };
+```
+
+## How it works
+
+Applying a hook writes a jump over the start of the target: a 5 byte `jmp rel32`, or a 14
+byte `jmp [rip+0]` on x86_64 when the hook's code couldn't be placed within 2GB of the target.
+A `Hook` places this in an arena:
+
+| Section | Description |
+| ------| ------|
+| Original function address | Where the relocated original is, read by the trampoline on x86_64 |
+| Trampoline | Jumps to the hook. On x86_64 it first passes the original function in r10, with a checksum in r11, for `original_function_ptr` |
+| Original function | The instructions the jump overwrote, relocated to run here, then a jump back to the rest of the target |
+
+A `MiniHook` has neither the trampoline nor the relocated original. The target jumps straight
+to the destination, through a small thunk in the arena only when the destination is more than
+2GB away.
+
 ## Arenas and patchers
 
 Creating or applying a hook never makes code that may be running non-executable, so hooks
@@ -51,49 +176,6 @@ let mut hook = unsafe { writer.create_hook(target, destination)? };
 unsafe { hook.apply_hook()? };
 ```
 
-## Example
-
-Each function creates a stub in memory that consists of
-
-| Section | Description |
-| ------| ------|
-| Original fn detour stub address | A function pointer the generated detour stub to call the original function |
-| Hooking stub | A small stub that jumps to the hook. On x86_64 it first passes the original fn detour stub address in r10, for `original_function_ptr` |
-| Original fn detour stub | stub that re-creates the original fn call instructions and patches the instructions to work with ling jumps, then calls the hooked function |
-
-
-A simple hook:
-
-```rust
-// MessageBoxA is stdcall on x86, so the hook must be "system" too.
-#[hook(lib = "user32.dll", method = "MessageBoxA")]
-unsafe extern "system" fn hook_destination(
-    _: *mut std::ffi::c_void,
-    lp_text: *const i8,
-    lp_caption: *const i8,
-    _: u32,
-) -> i32 {
-    let original_msgbox = unsafe {
-        hook_destination::original_function().expect("the hook was created")
-    };
-
-    original_msgbox(
-        std::ptr::null_mut(),
-        c"msgbox was hooked!".as_ptr(),
-        c"Intercepted hook".as_ptr(),
-        0,
-    )
-}
-
-unsafe { hook_destination::enable_hook().unwrap() };
-
-```
-
-Without the macro, `Hook::original_function` gives the original function, which the hook
-can read from wherever it was stored. On x86_64, `hooking::original_function_ptr()` also
-returns it from inside the hook, as long as it is called before anything else in the hook.
-x86 passes arguments on the stack, so it has no register to spare for this.
-
 ## More examples
 
 The [examples](https://github.com/pigeonhands/hooking-rs/tree/master/hooking/examples) directory
@@ -107,6 +189,8 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
 | `original_function_ptr` | x86_64 | `Hook::create` on a local function, reaching the original with no stored state |
 | `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
+| `mini_hook` | all | `MiniHook::create`, replacing a function with no way back to the original |
+| `mini_hook_macro` | linux | `#[mini_hook]` replacing libc's `getpid` |
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
 | `save_registers` | linux x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
