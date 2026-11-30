@@ -12,6 +12,9 @@ use crate::sys;
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 
+mod patch_state;
+use self::patch_state::PatchState;
+
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
 
@@ -21,8 +24,7 @@ const MAX_INSTRUCTION_LEN: usize = 15;
 #[derive(Debug)]
 pub struct Hook<'a> {
     pub data: HookData<'a>,
-    patcher: &'a dyn PatchWriter,
-    is_applied: bool,
+    state: PatchState<'a>,
 }
 
 impl Hook<'static> {
@@ -114,14 +116,10 @@ impl<'a> Hook<'a> {
     /// The target must still be the function the hook was created for, and
     /// nothing else may patch the same bytes while this hook is applied.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
-        if self.is_applied {
-            return Ok(());
+        unsafe {
+            self.state
+                .apply(self.data.symbol_address, &self.data.patch_data)
         }
-        let target = self.data.symbol_address.cast();
-        unsafe { self.patcher.write(target, &self.data.patch_data)? };
-        self.is_applied = true;
-
-        Ok(())
     }
 
     /// Restore the target's original instructions. Does nothing if the hook
@@ -131,17 +129,10 @@ impl<'a> Hook<'a> {
     /// The target's patched bytes must not have been changed by anything
     /// else since the hook was applied.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
-        if !self.is_applied {
-            return Ok(());
-        }
-        let target = self.data.symbol_address.cast();
         unsafe {
-            self.patcher
-                .write(target, &self.data.original_instructions)?
-        };
-        self.is_applied = false;
-
-        Ok(())
+            self.state
+                .remove(self.data.symbol_address, &self.data.original_instructions)
+        }
     }
 }
 
@@ -285,8 +276,7 @@ impl<'a> HookWriter<'a> {
         let hook_data = unsafe { self.write_hook_table(target, destination)? };
         Ok(Hook {
             data: hook_data,
-            patcher: self.patcher,
-            is_applied: false,
+            state: PatchState::new(self.patcher),
         })
     }
 
