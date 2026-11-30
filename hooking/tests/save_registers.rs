@@ -161,3 +161,52 @@ fn works_with_hookwriter_and_protect_patcher() {
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
     unsafe { hook.remove_hook().unwrap() };
 }
+
+/// Like `jit_style_function`, but executes `ud2` if called with a stack that
+/// isn't 16-byte aligned, as the System V ABI requires.
+#[unsafe(naked)]
+extern "C" fn alignment_checking_function(a: u64, b: u64) -> u64 {
+    core::arch::naked_asm!(
+        "push rbp",
+        "sub rsp, 0xa0",
+        "lea rbp, [rsp+0xa0]",
+        // After the call's return address and `push rbp`, an aligned caller
+        // leaves rsp 16-byte aligned here.
+        "test spl, 15",
+        "jz 2f",
+        "ud2",
+        "2:",
+        "mov rax, rdi",
+        "add rax, rsi",
+        "add rax, 42",
+        "add rsp, 0xa0",
+        "pop rbp",
+        "ret",
+    );
+}
+
+/// Calls the original with `call_with_saved_regs` and returns its result
+/// plus 1000.
+extern "C" fn call_original_dispatch(
+    original: usize,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+    result: *mut DispatchResult,
+) {
+    let returned = unsafe { hooking::call_with_saved_regs(original, int_regs, sse_regs) };
+    unsafe { *result = DispatchResult::override_int(returned.int_val + 1000) };
+}
+
+#[test]
+fn call_with_saved_regs_calls_the_original() {
+    let _serial = serial();
+
+    let target = alignment_checking_function as *mut u8;
+    assert_eq!(alignment_checking_function(10, 20), 72);
+
+    let mut hook =
+        unsafe { hooking::Hook::create_save_registers(target, call_original_dispatch).unwrap() };
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(alignment_checking_function(10, 20), 1072);
+    unsafe { hook.remove_hook().unwrap() };
+}

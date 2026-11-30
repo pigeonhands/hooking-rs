@@ -691,13 +691,16 @@ mod save_registers {
         _result: *mut CallResult,
     ) {
         core::arch::naked_asm!(
+            // Called with rsp 8 past a 16-byte boundary, so after these two
+            // pushes rbp is 8 past one too.
             "push rbx",
             "push rbp",
             "mov rbp, rsp",
             // Save original fn ptr and result ptr (they'll be clobbered
-            // when we load the target's argument registers).
+            // when we load the target's argument registers). Pushing the
+            // result ptr leaves rsp 16-byte aligned for the call.
             "mov rbx, rdi", // original
-            "push rcx",     // result ptr at [rbp-16]
+            "push rcx",     // result ptr at [rbp-8]
             // Load SSE registers from rdx.
             "movdqu xmm0, [rdx+0x00]",
             "movdqu xmm1, [rdx+0x10]",
@@ -716,14 +719,9 @@ mod save_registers {
             "mov rax, rsi", // save rsi ptr before clobbering
             "mov rsi, [rax+8]",
             "mov rdi, [rax+0]",
-            // Align stack for the call: rbp is 16-aligned, we pushed
-            // one extra (rcx), so rsp = rbp - 8 which is 16+8. Sub 8
-            // to get 16-aligned before the call instruction.
-            "sub rsp, 8",
             "call rbx",
-            "add rsp, 8",
             // Write return values to CallResult.
-            "mov rcx, [rbp-16]",   // result ptr
+            "mov rcx, [rbp-8]",    // result ptr
             "mov [rcx], rax",      // int_val = rax
             "movsd [rcx+8], xmm0", // float_val = xmm0
             "mov rsp, rbp",
