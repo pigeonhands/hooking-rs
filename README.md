@@ -32,7 +32,6 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 ```toml
 [dependencies]
 hooking = "0.6"
-ctor = "1" # needed by the code #[hook] and #[mini_hook] generate
 ```
 
 ## Quick start

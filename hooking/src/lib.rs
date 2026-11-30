@@ -13,6 +13,8 @@ cfg_select! {
         pub use hooking_macros::{hook, mini_hook};
         pub mod __macro_support {
             pub use super::macros::*;
+            /// Re-exported so crates using the macros don't need `ctor` themselves.
+            pub use ::ctor;
         }
     }
     _ => {}

@@ -124,7 +124,7 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
             }
 
 
-            #[::ctor::ctor(unsafe)]
+            #[::hooking::__macro_support::ctor::ctor(unsafe, crate_path = ::hooking::__macro_support::ctor)]
             fn #ctor_name() {
                 let ptr = super::#func_name as *mut u8;
 
