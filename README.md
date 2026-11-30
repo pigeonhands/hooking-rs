@@ -94,4 +94,19 @@ can read from wherever it was stored. On x86_64, `hooking::original_function_ptr
 returns it from inside the hook, as long as it is called before anything else in the hook.
 x86 passes arguments on the stack, so it has no register to spare for this.
 
-You can see more examples in the [example](https://github.com/pigeonhands/hooking-rs/tree/master/examples) directory of the repository.
+## More examples
+
+The [examples](https://github.com/pigeonhands/hooking-rs/tree/master/hooking/examples) directory
+has runnable examples (`cargo run -p hooking --example <name>`):
+
+| Example | Platforms | Shows |
+| ------| ------| ------|
+| `hook_puts` | linux | `Hook::by_name` on libc's `puts`, reaching the original with `original_function_ptr` (x86_64) or a `OnceLock` (x86) |
+| `hook_msgboxa` | windows | Hooking `MessageBoxA` in user32.dll, keeping the original in a `OnceLock` |
+| `macros` | linux | `#[hook]`, with the macro's `original_function()` and `enable_hook`/`disable_hook` |
+| `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
+| `original_function_ptr` | x86_64 | `Hook::create` on a local function, reaching the original with no stored state |
+| `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
+| `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
+| `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
+| `save_registers` | linux x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
