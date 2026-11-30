@@ -1,6 +1,6 @@
 [package]
 name = "hooking"
-version = "0.6.2"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 description = "cross platform detour / hooking library in rust"
@@ -21,7 +21,7 @@ iced-x86 = { version = "1.21", default-features = false, features = [
     "instr_info",
 ] }
 thiserror = "2.0.18"
-hooking_macros = { version = "0.6", path = "../hooking_macros/", optional = true}
+hooking_macros = { version = "0.7", path = "../hooking_macros/", optional = true}
 ctor = "1.0.7"
 
 [dev-dependencies]
