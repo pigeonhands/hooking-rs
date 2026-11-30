@@ -1,45 +1,51 @@
-//! Replace a function outright with `MiniHook`.
+//! `MiniHook`: a hook without a trampoline.
 //!
-//! A `MiniHook` only writes a jump to the destination over the start of the
-//! target. It has no trampoline and doesn't relocate the target's first
-//! instructions, so the original can't be called while it is applied. Use
-//! it when the hook never needs the original, or when the target's first
-//! instructions can't be relocated (very short functions, or ones that
-//! branch back into their first few bytes).
+//! The target jumps straight to the destination. r10 and r11 are left
+//! untouched, so `original_function_ptr` isn't available in the destination;
+//! `MiniHook::original_function` still gives the original, which this
+//! example keeps in a `OnceLock`.
 
 use std::hint::black_box;
+use std::sync::OnceLock;
 
 use hooking::MiniHook;
+
+type RollFn = extern "C" fn(u32) -> u32;
+
+/// The original `roll_dice`, set once the hook has been created.
+static ORIGINAL_ROLL: OnceLock<RollFn> = OnceLock::new();
 
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub extern "C" fn roll_dice(seed: u32) -> u32 {
-    println!("  rolling with seed {seed}");
     (seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) >> 16) % 6 + 1
 }
 
-extern "C" fn always_six(seed: u32) -> u32 {
-    println!("  always_six({seed})");
-    6
+/// Rolls with the real dice, rerolling anything below 4.
+extern "C" fn loaded_dice(seed: u32) -> u32 {
+    let original = ORIGINAL_ROLL.get().expect("set before the hook is applied");
+    let mut seed = seed;
+    loop {
+        let roll = original(seed);
+        println!("  loaded_dice: the real dice rolled {roll}");
+        if roll >= 4 {
+            return roll;
+        }
+        seed = seed.wrapping_add(1);
+    }
 }
 
 fn main() {
     let mut hook =
-        unsafe { MiniHook::create(roll_dice as *mut u8, always_six as *mut u8).unwrap() };
-    println!(
-        "patch is {} bytes, {}",
-        hook.data.patch_data.len(),
-        match hook.data.thunk_data {
-            Some(_) => "jumping through a thunk",
-            None => "jumping straight to always_six",
-        }
-    );
+        unsafe { MiniHook::create(roll_dice as *mut u8, loaded_dice as *mut u8).unwrap() };
+    let original: RollFn = unsafe { std::mem::transmute(hook.original_function().as_ptr()) };
+    ORIGINAL_ROLL.set(original).unwrap();
 
-    println!("before hooking: {}", roll_dice(black_box(1)));
+    println!("before hooking: {}", roll_dice(black_box(13)));
 
     unsafe { hook.apply_hook().unwrap() };
-    println!("hooked: {}", roll_dice(black_box(1)));
+    println!("hooked: {}", roll_dice(black_box(13)));
 
     unsafe { hook.remove_hook().unwrap() };
-    println!("unhooked: {}", roll_dice(black_box(1)));
+    println!("unhooked: {}", roll_dice(black_box(13)));
 }

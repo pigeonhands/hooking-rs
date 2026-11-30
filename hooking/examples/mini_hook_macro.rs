@@ -1,28 +1,30 @@
-//! `#[mini_hook]`: replace a library function outright.
+//! `#[mini_hook]`: like `#[hook]`, but creates a `MiniHook`, which has no
+//! trampoline. The target jumps straight to the annotated function, which
+//! can still call the original through the generated `original_function`.
 //!
-//! Like `#[hook]`, but creates a `MiniHook`, so the target jumps straight to
-//! the annotated function and the original can't be called. glibc's
-//! `getpid` is only a few instructions long, a good fit for a mini hook.
-//! `std::process::id` calls it, so Rust code sees the fake pid too.
+//! `std::process::id` calls libc's `getpid`, so Rust code sees the hook too.
 
 #[cfg(target_os = "linux")]
 mod example {
     use hooking::mini_hook;
 
+    /// Reports the real pid plus a million.
+    ///
     /// `#[mini_hook]` copies these types into a generated module, so they
     /// are written as full paths.
     #[mini_hook(method = "getpid")]
-    extern "C" fn fake_getpid() -> std::ffi::c_int {
-        1234
+    extern "C" fn offset_getpid() -> std::ffi::c_int {
+        let original = unsafe { offset_getpid::original_function().expect("the hook was created") };
+        original() + 1_000_000
     }
 
     pub fn main() {
         println!("before hooking: pid {}", std::process::id());
 
-        unsafe { fake_getpid::enable_hook().unwrap() };
+        unsafe { offset_getpid::enable_hook().unwrap() };
         println!("hooked: pid {}", std::process::id());
 
-        unsafe { fake_getpid::disable_hook().unwrap() };
+        unsafe { offset_getpid::disable_hook().unwrap() };
         println!("unhooked: pid {}", std::process::id());
     }
 }
