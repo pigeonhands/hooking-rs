@@ -1,29 +1,9 @@
 use crate::error::{HookingError, Result};
-use crate::{Hook, HookKind, MiniHook};
+use crate::{Hook, HookKind};
 use std::ffi::{CStr, c_void};
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-
-/// A kind of hook the hook macros can create: [`Hook`] for `#[hook]` and
-/// [`MiniHook`] for `#[mini_hook]`.
-pub trait MacroHookKind: HookKind + Sized {
-    /// # Safety
-    /// As for [`Hook::by_name`] or [`MiniHook::by_name`].
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self>;
-}
-
-impl MacroHookKind for Hook<'static> {
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
-        unsafe { Hook::by_name(module, symbol, destination) }
-    }
-}
-
-impl MacroHookKind for MiniHook<'static> {
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
-        unsafe { MiniHook::by_name(module, symbol, destination) }
-    }
-}
 
 #[derive(Debug)]
 #[repr(transparent)]
@@ -81,8 +61,8 @@ pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, MacroHook<H>>;
 /// Called by `#[hook]` and `#[mini_hook]` when the program starts.
 ///
 /// # Safety
-/// As for [`MacroHookKind::by_name`].
-pub unsafe fn init_hook<H: MacroHookKind>(
+/// As for [`HookKind::by_name`].
+pub unsafe fn init_hook<H: HookKind>(
     static_hook: &StaticHook<H>,
     module: Option<&CStr>,
     symbol: &CStr,
@@ -105,13 +85,13 @@ pub fn original_function<H>(static_hook: &StaticHook<H>) -> Option<NonNull<c_voi
 
 /// # Safety
 /// As for [`Hook::apply_hook`].
-pub unsafe fn enable_hook<H: MacroHookKind>(static_hook: &'static StaticHook<H>) -> Result<()> {
+pub unsafe fn enable_hook<H: HookKind>(static_hook: &'static StaticHook<H>) -> Result<()> {
     unsafe { static_hook.hook()?.apply_hook() }
 }
 
 /// # Safety
 /// As for [`Hook::remove_hook`].
-pub unsafe fn disable_hook<H: MacroHookKind>(static_hook: &'static StaticHook<H>) -> Result<()> {
+pub unsafe fn disable_hook<H: HookKind>(static_hook: &'static StaticHook<H>) -> Result<()> {
     unsafe { static_hook.hook()?.remove_hook() }
 }
 

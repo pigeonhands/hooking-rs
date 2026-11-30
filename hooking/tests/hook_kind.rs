@@ -45,12 +45,15 @@ fn call(f: BinaryFn) -> u64 {
     black_box(f)(3, 10)
 }
 
-/// Remember `hook`'s original for its detour, through the trait.
-fn store_original(hook: &dyn HookKind, original: &AtomicUsize) {
+/// Create any kind of hook through the trait, and store its original
+/// function where `detour` reads it.
+fn create<H: HookKind>(function: BinaryFn, detour: BinaryFn, original: &AtomicUsize) -> H {
+    let hook = unsafe { H::create(function as *mut u8, detour as *mut u8).unwrap() };
     original.store(
         hook.original_function().as_ptr() as usize,
         Ordering::Release,
     );
+    hook
 }
 
 /// Apply then remove any kind of hook, checking `is_applied` along the way.
@@ -69,12 +72,8 @@ fn toggle(hook: &mut impl HookKind, function: BinaryFn, unhooked: u64) {
 fn every_kind_of_hook_works_through_the_trait() {
     let unhooked = [call(full::function), call(mini::function)];
 
-    let mut full_hook =
-        unsafe { Hook::create(full::function as *mut u8, full::detour as *mut u8).unwrap() };
-    let mut mini_hook =
-        unsafe { MiniHook::create(mini::function as *mut u8, mini::detour as *mut u8).unwrap() };
-    store_original(&full_hook, &full::ORIGINAL);
-    store_original(&mini_hook, &mini::ORIGINAL);
+    let mut full_hook: Hook = create(full::function, full::detour, &full::ORIGINAL);
+    let mut mini_hook: MiniHook = create(mini::function, mini::detour, &mini::ORIGINAL);
 
     // Static dispatch.
     toggle(&mut full_hook, full::function, unhooked[0]);

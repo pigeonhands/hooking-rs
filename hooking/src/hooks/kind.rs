@@ -1,6 +1,6 @@
 //! A trait over every kind of hook.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
 use super::{Hook, MiniHook};
@@ -23,6 +23,23 @@ use crate::error::Result;
 /// }
 /// ```
 pub trait HookKind {
+    /// Create a hook on `target` using the default arena and patcher.
+    ///
+    /// # Safety
+    /// As for [`Hook::create`].
+    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self>
+    where
+        Self: Sized;
+
+    /// Create a hook on `symbol` in `module`, or in any loaded module when
+    /// `module` is `None`, using the default arena and patcher.
+    ///
+    /// # Safety
+    /// As for [`Hook::by_name`].
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self>
+    where
+        Self: Sized;
+
     /// The hooked function.
     fn target(&self) -> NonNull<c_void>;
 
@@ -50,7 +67,17 @@ pub trait HookKind {
     unsafe fn remove_hook(&mut self) -> Result<()>;
 }
 
+// The default arena and patcher are static, so the hooks they create can be
+// returned as hooks of any lifetime.
 impl HookKind for Hook<'_> {
+    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
+        unsafe { Hook::create(target, destination) }
+    }
+
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+        unsafe { Hook::by_name(module, symbol, destination) }
+    }
+
     fn target(&self) -> NonNull<c_void> {
         self.data.symbol_address
     }
@@ -73,6 +100,14 @@ impl HookKind for Hook<'_> {
 }
 
 impl HookKind for MiniHook<'_> {
+    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
+        unsafe { MiniHook::create(target, destination) }
+    }
+
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+        unsafe { MiniHook::by_name(module, symbol, destination) }
+    }
+
     fn target(&self) -> NonNull<c_void> {
         self.data.symbol_address
     }
