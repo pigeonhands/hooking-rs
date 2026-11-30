@@ -130,7 +130,11 @@ for hook in &mut hooks {
 }
 ```
 
-### Inspect and rewrite arguments without knowing the signature (linux x86_64)
+### Inspect and rewrite arguments without knowing the signature (x86_64)
+
+Arguments are saved in the platform's argument order: `[rdi, rsi, rdx, rcx, r8, r9]` and
+`xmm0-7` on linux, `[rcx, rdx, r8, r9]` and `xmm0-3` on windows, where the Nth argument uses
+slot N of whichever set matches its type.
 
 ```rust
 extern "C" fn dispatch(
@@ -224,4 +228,25 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `hook_kind` | all | Creating a `Hook` and a `MiniHook` generically, and managing them together as `Box<dyn HookKind>` |
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
-| `save_registers` | linux x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
+| `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
+
+## Testing the Windows build on linux
+
+The Windows build can be tested on linux with [mingw-w64](https://www.mingw-w64.org/) and
+[Wine](https://www.winehq.org/). Install mingw-w64's gcc (`mingw-w64-gcc` on Arch,
+`gcc-mingw-w64-x86-64` on Debian/Ubuntu) and Wine, then add the target:
+
+```sh
+rustup target add x86_64-pc-windows-gnu
+```
+
+Run the tests or an example through Wine with cargo's runner setting:
+
+```sh
+export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUNNER=wine
+cargo test --target x86_64-pc-windows-gnu
+cargo run --target x86_64-pc-windows-gnu --example save_registers
+```
+
+`WINEDEBUG=-all` hides Wine's own logging. Wine isn't Windows, so check anything that depends on
+the details of memory protection or loaded modules on real Windows too.
