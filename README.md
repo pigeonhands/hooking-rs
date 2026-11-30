@@ -101,7 +101,7 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 
 | Example | Platforms | Shows |
 | ------| ------| ------|
-| `hook_puts` | linux | `Hook::by_name` on libc's `puts`, reaching the original with `original_function_ptr` (x86_64) or a `OnceLock` (x86) |
+| `hook_puts` | linux | `Hook::by_name` on libc's `puts`, keeping the original in a `OnceLock` |
 | `hook_msgboxa` | windows | Hooking `MessageBoxA` in user32.dll, keeping the original in a `OnceLock` |
 | `macros` | linux | `#[hook]`, with the macro's `original_function()` and `enable_hook`/`disable_hook` |
 | `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
