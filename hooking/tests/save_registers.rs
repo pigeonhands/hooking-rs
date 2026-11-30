@@ -37,6 +37,7 @@ extern "C" fn test_dispatch(
 /// A function with a JIT-style prologue: push rbp; sub rsp, 0xa0;
 /// lea rbp, [rsp+0xa0]; then does some work and returns.
 /// Assembled by hand so the prologue matches real CoreCLR JIT output.
+#[cfg(not(windows))]
 #[unsafe(naked)]
 extern "C" fn jit_style_function(a: u64, b: u64) -> u64 {
     core::arch::naked_asm!(
@@ -57,7 +58,30 @@ extern "C" fn jit_style_function(a: u64, b: u64) -> u64 {
     );
 }
 
+/// Windows x64 version of the function above: arguments in rcx and rdx.
+#[cfg(windows)]
+#[unsafe(naked)]
+extern "C" fn jit_style_function(a: u64, b: u64) -> u64 {
+    core::arch::naked_asm!(
+        "push rbp",
+        "sub rsp, 0xa0",
+        "lea rbp, [rsp+0xa0]",
+        // Store args in the frame.
+        "mov [rbp-8], rcx",
+        "mov [rbp-16], rdx",
+        // Compute a + b + 42.
+        "mov rax, [rbp-8]",
+        "add rax, [rbp-16]",
+        "add rax, 42",
+        // Epilogue.
+        "add rsp, 0xa0",
+        "pop rbp",
+        "ret",
+    );
+}
+
 /// Same pattern with sub rsp, 0x80 (matching DamageBlockInternal).
+#[cfg(not(windows))]
 #[unsafe(naked)]
 extern "C" fn jit_style_function_80(a: u64, b: u64) -> u64 {
     core::arch::naked_asm!(
@@ -66,6 +90,25 @@ extern "C" fn jit_style_function_80(a: u64, b: u64) -> u64 {
         "lea rbp, [rsp+0x80]",
         "mov [rbp-8], rdi",
         "mov [rbp-16], rsi",
+        "mov rax, [rbp-8]",
+        "add rax, [rbp-16]",
+        "add rax, 100",
+        "add rsp, 0x80",
+        "pop rbp",
+        "ret",
+    );
+}
+
+/// Windows x64 version of the function above: arguments in rcx and rdx.
+#[cfg(windows)]
+#[unsafe(naked)]
+extern "C" fn jit_style_function_80(a: u64, b: u64) -> u64 {
+    core::arch::naked_asm!(
+        "push rbp",
+        "sub rsp, 0x80",
+        "lea rbp, [rsp+0x80]",
+        "mov [rbp-8], rcx",
+        "mov [rbp-16], rdx",
         "mov rax, [rbp-8]",
         "add rax, [rbp-16]",
         "add rax, 100",
@@ -164,6 +207,7 @@ fn works_with_hookwriter_and_protect_patcher() {
 
 /// Like `jit_style_function`, but executes `ud2` if called with a stack that
 /// isn't 16-byte aligned, as the System V ABI requires.
+#[cfg(not(windows))]
 #[unsafe(naked)]
 extern "C" fn alignment_checking_function(a: u64, b: u64) -> u64 {
     core::arch::naked_asm!(
@@ -178,6 +222,29 @@ extern "C" fn alignment_checking_function(a: u64, b: u64) -> u64 {
         "2:",
         "mov rax, rdi",
         "add rax, rsi",
+        "add rax, 42",
+        "add rsp, 0xa0",
+        "pop rbp",
+        "ret",
+    );
+}
+
+/// Windows x64 version of the function above: arguments in rcx and rdx.
+#[cfg(windows)]
+#[unsafe(naked)]
+extern "C" fn alignment_checking_function(a: u64, b: u64) -> u64 {
+    core::arch::naked_asm!(
+        "push rbp",
+        "sub rsp, 0xa0",
+        "lea rbp, [rsp+0xa0]",
+        // After the call's return address and `push rbp`, an aligned caller
+        // leaves rsp 16-byte aligned here.
+        "test spl, 15",
+        "jz 2f",
+        "ud2",
+        "2:",
+        "mov rax, rcx",
+        "add rax, rdx",
         "add rax, 42",
         "add rsp, 0xa0",
         "pop rbp",
@@ -209,4 +276,75 @@ fn call_with_saved_regs_calls_the_original() {
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(alignment_checking_function(10, 20), 1072);
     unsafe { hook.remove_hook().unwrap() };
+}
+
+/// `mixed(a, b, c)`'s arguments, by the slot each is saved in. System V
+/// numbers integer and SSE registers separately; Windows x64 gives the Nth
+/// argument slot N of whichever set matches its type.
+#[cfg(not(windows))]
+mod mixed_slots {
+    pub const A_INT: u8 = 0;
+    pub const B_SSE: u8 = 0;
+    pub const C_INT: u8 = 1;
+}
+#[cfg(windows)]
+mod mixed_slots {
+    pub const A_INT: u8 = 0;
+    pub const B_SSE: u8 = 1;
+    pub const C_INT: u8 = 2;
+}
+
+#[inline(never)]
+extern "C" fn mixed(a: u64, b: f64, c: u64) -> f64 {
+    std::hint::black_box(a) as f64 + std::hint::black_box(b) + std::hint::black_box(c) as f64
+}
+
+/// The arguments `mixed_dispatch` saw, as `[a, b's bits, c]`.
+static SEEN: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+
+/// Records `mixed`'s arguments, multiplies `c` by 10, then passes through.
+extern "C" fn mixed_dispatch(
+    _original: usize,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+    result: *mut DispatchResult,
+) {
+    let regs = hooking::SavedRegs { int_regs, sse_regs };
+    let c = regs.read_int(mixed_slots::C_INT);
+    SEEN[0].store(regs.read_int(mixed_slots::A_INT), Ordering::Relaxed);
+    SEEN[1].store(
+        regs.read_f64(mixed_slots::B_SSE).to_bits(),
+        Ordering::Relaxed,
+    );
+    SEEN[2].store(c, Ordering::Relaxed);
+    regs.write_int(mixed_slots::C_INT, c * 10);
+    unsafe { *result = DispatchResult::passthrough() };
+}
+
+#[test]
+fn arguments_are_saved_in_the_platform_order() {
+    let _serial = serial();
+    let call = || {
+        mixed(
+            std::hint::black_box(1),
+            std::hint::black_box(2.5),
+            std::hint::black_box(3),
+        )
+    };
+    assert_eq!(call(), 6.5);
+
+    let mut hook =
+        unsafe { hooking::Hook::create_save_registers(mixed as *mut u8, mixed_dispatch).unwrap() };
+    unsafe { hook.apply_hook().unwrap() };
+    let hooked = call();
+    unsafe { hook.remove_hook().unwrap() };
+
+    let seen: Vec<u64> = SEEN.iter().map(|s| s.load(Ordering::Relaxed)).collect();
+    assert_eq!(seen, [1, 2.5f64.to_bits(), 3]);
+    assert_eq!(
+        hooked,
+        1.0 + 2.5 + 30.0,
+        "c was rewritten before the original ran"
+    );
+    assert_eq!(call(), 6.5);
 }

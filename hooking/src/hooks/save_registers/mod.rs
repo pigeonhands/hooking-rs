@@ -1,7 +1,13 @@
 use std::sync::atomic::AtomicUsize;
 
+#[cfg(not(windows))]
 mod sysv;
+#[cfg(not(windows))]
 use self::sysv as abi;
+#[cfg(windows)]
+mod win64;
+#[cfg(windows)]
+use self::win64 as abi;
 
 use self::abi::call_original_trampoline;
 pub(in crate::hooks) use self::abi::save_registers_trampoline;
@@ -17,10 +23,10 @@ pub(super) static SAVE_REGISTERS_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 ///
 /// - `original`: the original-function stub address (use it as a key to
 ///   look up per-hook callback data)
-/// - `int_regs`: pointer to 6 saved integer registers `[rdi, rsi, rdx,
-///   rcx, r8, r9]`, readable and writable
-/// - `sse_regs`: pointer to 8 saved SSE registers `[xmm0..xmm7]`, each
-///   16 bytes, readable and writable
+/// - `int_regs`: pointer to [`INT_ARG_REGS`] saved integer argument
+///   registers, readable and writable (see [`SavedRegs`] for the order)
+/// - `sse_regs`: pointer to [`SSE_ARG_REGS`] saved SSE argument registers,
+///   each 16 bytes, readable and writable
 /// - `result`: pointer to a [`DispatchResult`] the function must write
 ///   before returning
 pub type SavedRegsDispatch = extern "C" fn(
@@ -33,16 +39,25 @@ pub type SavedRegsDispatch = extern "C" fn(
 /// Pointers to the integer and SSE argument registers saved on the
 /// trampoline's stack. Valid only during a dispatch call.
 ///
-/// Integer registers are stored as `[rdi, rsi, rdx, rcx, r8, r9]`
-/// (index 0 = rdi). SSE registers as `[xmm0, xmm1, ..., xmm7]`, each
-/// 16 bytes.
+/// The registers are stored in the platform's argument order:
+///
+/// | ABI | Integer registers | SSE registers |
+/// | --- | --- | --- |
+/// | System V (linux) | `[rdi, rsi, rdx, rcx, r8, r9]` | `[xmm0, ..., xmm7]` |
+/// | Windows x64 | `[rcx, rdx, r8, r9]` | `[xmm0, ..., xmm3]` |
+///
+/// System V numbers integer and SSE arguments separately: in
+/// `f(a: u64, b: f64, c: u64)`, `c` is integer register 1 and `b` is SSE
+/// register 0. Windows gives the Nth argument slot N of whichever set
+/// matches its type, so `c` is integer register 2 and `b` is SSE register 1.
+/// Arguments passed on the stack aren't saved.
 ///
 /// ```
 /// # use hooking::hooks::SavedRegs;
 /// # let mut ints = [0u64; 6];
 /// # let mut sses = [[0u8; 16]; 8];
 /// let regs = SavedRegs { int_regs: ints.as_mut_ptr(), sse_regs: sses.as_mut_ptr() };
-/// // Read the first integer argument (rdi):
+/// // Read the first integer argument:
 /// let first_arg = regs.read_int(0);
 /// // Write a modified value back:
 /// regs.write_int(0, 42);
@@ -55,8 +70,8 @@ pub struct SavedRegs {
 }
 
 impl SavedRegs {
-    /// Read integer register at `index` (0=rdi, 1=rsi, 2=rdx, 3=rcx,
-    /// 4=r8, 5=r9).
+    /// Read integer argument register `index`, in the order listed on
+    /// [`SavedRegs`].
     pub fn read_int(&self, index: u8) -> u64 {
         assert!(
             (index as usize) < INT_ARG_REGS,
@@ -74,8 +89,7 @@ impl SavedRegs {
         unsafe { *self.int_regs.add(index as usize) = val }
     }
 
-    /// Read a 32-bit float from SSE register at `index` (0=xmm0, ...,
-    /// 7=xmm7).
+    /// Read a 32-bit float from SSE argument register `index` (`xmm<index>`).
     pub fn read_f32(&self, index: u8) -> f32 {
         assert!(
             (index as usize) < SSE_ARG_REGS,
@@ -222,9 +236,10 @@ pub struct CallResult {
 /// # Safety
 ///
 /// `original` must be a valid function pointer (the stub returned by
-/// hooking). `int_regs` must point to at least 6 `u64`s and
-/// `sse_regs` to at least 8 × 16-byte slots, as the
-/// [`SavedRegsDispatch`] callback receives them.
+/// hooking). `int_regs` must point to at least [`INT_ARG_REGS`] `u64`s and
+/// `sse_regs` to at least [`SSE_ARG_REGS`] 16-byte slots, as the
+/// [`SavedRegsDispatch`] callback receives them. Arguments the original
+/// takes on the stack aren't passed.
 pub unsafe fn call_with_saved_regs(
     original: usize,
     int_regs: *const u64,
