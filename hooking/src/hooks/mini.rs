@@ -15,6 +15,11 @@ use crate::sys;
 /// r10 and r11 are left untouched, so `original_function_ptr` returns `None`
 /// in the destination. Use [`MiniHook::original_function`] to call the
 /// original instead.
+///
+/// Prefer it over a `Hook` when the caller passes values in r10 or r11
+/// (such as GCC's static chain pointer, or hidden arguments in JIT runtimes),
+/// which a `Hook`'s trampoline would overwrite, or to save the trampoline's
+/// jump and memory when `original_function_ptr` isn't needed.
 #[derive(Debug)]
 pub struct MiniHook<'a> {
     pub data: MiniHookData<'a>,

@@ -83,6 +83,15 @@ A `MiniHook` is a `Hook` without the trampoline: the target jumps straight to th
 destination, and r10/r11 are left untouched. `original_function_ptr` isn't available in the
 destination, but `original_function()` still calls the original.
 
+Use a `MiniHook` over a `Hook` when:
+
+- **The caller passes values in r10 or r11.** A `Hook`'s trampoline overwrites them (on x86_64)
+  to pass the original function along, so the hook, and the original it calls, never see
+  them. Some code does pass hidden values there, such as GCC's static chain pointer for nested
+  functions (r10) and hidden arguments to stubs in JIT runtimes like .NET's CoreCLR.
+- **You don't need `original_function_ptr`.** Without the trampoline each call makes one jump
+  fewer, and the hook takes up less memory.
+
 ```rust
 #[mini_hook(method = "getpid")]
 extern "C" fn offset_getpid() -> std::ffi::c_int {
