@@ -30,11 +30,6 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 - **Save-registers hooks** (x86_64): one dispatch function reads and rewrites any hooked function's arguments, without knowing its signature.
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
-```toml
-[dependencies]
-hooking = "0.6"
-```
-
 ## Quick start
 
 ```rust
