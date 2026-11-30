@@ -8,10 +8,10 @@
 //! `call_with_saved_regs`.
 //!
 //! The saved registers are the System V ones (rdi, rsi, rdx, rcx, r8, r9 and
-//! xmm0-xmm7), so this example only runs on linux x86_64. Only one dispatch
+//! xmm0-xmm7), so this example only runs on linux. Only one dispatch
 //! function is in use at a time; the `original` argument tells hooks apart.
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 mod example {
     use std::hint::black_box;
 
@@ -78,12 +78,12 @@ mod example {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn main() {
     example::main();
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(target_os = "linux"))]
 fn main() {
-    println!("this example needs linux on x86_64");
+    println!("this example needs linux");
 }

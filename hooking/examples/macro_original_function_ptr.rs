@@ -8,7 +8,7 @@
 //!   trampoline sets, on x86_64 only. It needs no static, but must be called
 //!   first thing in the hook.
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 mod example {
     use std::ffi::CStr;
 
@@ -49,12 +49,12 @@ mod example {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 fn main() {
     example::main();
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(target_os = "linux"))]
 fn main() {
-    println!("this example needs linux on x86_64");
+    println!("this example needs linux");
 }
