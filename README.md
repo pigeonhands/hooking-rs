@@ -25,7 +25,7 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 - **Call the original**: the overwritten instructions are relocated, so the original function still works while hooked.
 - **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
 - **`original_function_ptr`** (x86_64): a hook can get its original function from registers, with no global state.
-- **Mini hooks**: replace a function outright, for functions too short or unusual to relocate.
+- **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **Save-registers hooks** (x86_64): one dispatch function reads and rewrites any hooked function's arguments, without knowing its signature.
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
@@ -76,26 +76,28 @@ assert_eq!(multiply(6, 7), 43);
 unsafe { hook.remove_hook()? };
 ```
 
-### Replace a function with a mini hook
+### Hook without a trampoline
 
-A `MiniHook` only writes a jump to the destination over the start of the target. Nothing is
-relocated, so it works on functions as short as the jump (usually 5 bytes), but the original
-can't be called while it is applied.
+A `MiniHook` is a `Hook` without the trampoline: the target jumps straight to the
+destination, and r10/r11 are left untouched. `original_function_ptr` isn't available in the
+destination, but `original_function()` still calls the original.
 
 ```rust
 #[mini_hook(method = "getpid")]
-extern "C" fn fake_getpid() -> std::ffi::c_int {
-    1234
+extern "C" fn offset_getpid() -> std::ffi::c_int {
+    let original = unsafe { offset_getpid::original_function().expect("the hook was created") };
+    original() + 1_000_000
 }
 
-unsafe { fake_getpid::enable_hook()? };
-assert_eq!(std::process::id(), 1234);
+unsafe { offset_getpid::enable_hook()? };
+// std::process::id() now reports the real pid plus a million.
 ```
 
 Or without the macro:
 
 ```rust
-let mut hook = unsafe { MiniHook::create(roll_dice as *mut u8, always_six as *mut u8)? };
+let mut hook = unsafe { MiniHook::create(roll_dice as *mut u8, loaded_dice as *mut u8)? };
+let original = hook.original_function(); // store it where loaded_dice can read it
 unsafe { hook.apply_hook()? };
 ```
 
@@ -141,9 +143,9 @@ A `Hook` places this in an arena:
 | Trampoline | Jumps to the hook. On x86_64 it first passes the original function in r10, with a checksum in r11, for `original_function_ptr` |
 | Original function | The instructions the jump overwrote, relocated to run here, then a jump back to the rest of the target |
 
-A `MiniHook` has neither the trampoline nor the relocated original. The target jumps straight
-to the destination, through a small thunk in the arena only when the destination is more than
-2GB away.
+A `MiniHook` has no trampoline: the target jumps straight to the destination, through a small
+thunk in the arena only when the destination is more than 2GB away. Its arena code is just
+that thunk and the relocated original.
 
 ## Arenas and patchers
 
@@ -188,8 +190,8 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
 | `original_function_ptr` | x86_64 | `Hook::create` on a local function, reaching the original with no stored state |
 | `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
-| `mini_hook` | all | `MiniHook::create`, replacing a function with no way back to the original |
-| `mini_hook_macro` | linux | `#[mini_hook]` replacing libc's `getpid` |
+| `mini_hook` | all | `MiniHook::create`, calling the original through `original_function()` |
+| `mini_hook_macro` | linux | `#[mini_hook]` on libc's `getpid`, calling the original |
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
 | `save_registers` | linux x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
