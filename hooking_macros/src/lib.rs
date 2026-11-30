@@ -18,7 +18,7 @@ struct HookArgs {
 enum Kind {
     /// A `hooking::Hook`, which can call the original function.
     Hook,
-    /// A `hooking::MiniHook`, which replaces the function outright.
+    /// A `hooking::MiniHook`, which has no trampoline.
     Mini,
 }
 
@@ -31,8 +31,8 @@ pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
 }
 
 /// Like `#[hook]`, but uses a `hooking::MiniHook`: the target jumps straight
-/// to the annotated function, and the original can't be called, so the
-/// generated module has no `original_function`.
+/// to the annotated function, with no trampoline, so `original_function_ptr`
+/// isn't available in it. The generated `original_function` still is.
 #[proc_macro_attribute]
 pub fn mini_hook(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(attr, item, Kind::Mini)
@@ -82,8 +82,7 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
         Kind::Mini => quote! { ::hooking::MiniHook<'static> },
     };
 
-    let original_function = match kind {
-        Kind::Hook => quote! {
+    let original_function = quote! {
             /// The hooked function's original code, which can be called while
             /// the hook is applied.
             ///
@@ -93,8 +92,6 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
                     std::mem::transmute(f.as_ptr())
                 })
             }
-        },
-        Kind::Mini => quote! {},
     };
 
     let macro_out = quote! {

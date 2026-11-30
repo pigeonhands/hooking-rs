@@ -1,4 +1,4 @@
-//! Hooks that replace a function outright, with no way to call the original.
+//! Hooks without a trampoline: the target jumps straight to the destination.
 
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
@@ -9,14 +9,12 @@ use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::sys;
 
-/// A hook that only patches the target with a jump to the destination.
+/// A [`Hook`](super::Hook) without a trampoline: the target jumps straight
+/// to the destination.
 ///
-/// Unlike [`Hook`](super::Hook), it has no trampoline and doesn't relocate the
-/// target's first instructions, so the original function can't be called
-/// while it is applied, and `original_function_ptr` returns `None` in its
-/// destination. In exchange it works on functions whose first instructions
-/// can't be relocated, such as very short functions or ones that branch back
-/// into their first few bytes.
+/// r10 and r11 are left untouched, so `original_function_ptr` returns `None`
+/// in the destination. Use [`MiniHook::original_function`] to call the
+/// original instead.
 #[derive(Debug)]
 pub struct MiniHook<'a> {
     pub data: MiniHookData<'a>,
@@ -30,6 +28,9 @@ pub struct MiniHookData<'a> {
     /// the destination is out of rel32 range of it. `None` when the target
     /// jumps straight to the destination.
     pub thunk_data: Option<&'a [u8]>,
+    /// The instructions the patch overwrites, relocated, then a jump back to
+    /// the rest of the target.
+    pub original_fn_call_stub_data: &'a [u8],
     /// The jump written over the target.
     pub patch_data: Vec<u8>,
     /// The bytes the patch overwrites.
@@ -54,12 +55,7 @@ impl MiniHook<'static> {
     /// Create a mini hook on `target` using the default arena and patcher.
     ///
     /// # Safety
-    /// `target` must point to the start of a function with at least as many
-    /// bytes as the patch: at most 5 (2 when `destination` is within 128
-    /// bytes), or 14 if no arena memory is near the target,
-    /// and no code may jump into the middle of those bytes. `destination`
-    /// must be a function with the same signature and calling convention as
-    /// `target`.
+    /// As for [`Hook::create`](super::Hook::create).
     pub unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
         let hook_writer = HookWriter::from_static();
         unsafe {
@@ -74,6 +70,12 @@ impl MiniHook<'static> {
 }
 
 impl<'a> MiniHook<'a> {
+    /// The hooked function's original code, relocated so it can still be
+    /// called while the hook is applied.
+    pub fn original_function(&self) -> NonNull<c_void> {
+        NonNull::from(self.data.original_fn_call_stub_data).cast()
+    }
+
     /// Patch the target so calls to it run the destination. Does nothing if
     /// the hook is already applied.
     ///
@@ -123,8 +125,6 @@ impl<'a> HookWriter<'a> {
     }
 
     /// Like [`MiniHook::create`], but uses this writer's arena and patcher.
-    /// The arena is only used when `destination` is out of rel32 range of
-    /// `target`.
     ///
     /// # Safety
     /// As for [`MiniHook::create`].
@@ -134,30 +134,45 @@ impl<'a> HookWriter<'a> {
         destination: NonNull<c_void>,
     ) -> Result<MiniHook<'a>> {
         let target_address = target.as_ptr() as usize;
+        let target_code = unsafe { decodable_code(target) };
         let destination = destination.as_ptr() as usize;
+        let near = sys::in_rel32_range(target_address, destination);
 
-        let (jump_to, thunk_data) = if sys::in_rel32_range(target_address, destination) {
-            (destination, None)
-        } else {
-            // Too far for a rel32 jump: jump to a thunk near the target that
-            // jumps on to the destination, so the patch can stay short.
-            let mut len = 0;
-            let thunk = self.arena.place(Some(target_address), &mut |at| {
-                let code = asm::patch(at, destination)?;
-                len = code.len();
-                Ok(code)
-            })?;
-            let thunk_data = unsafe { std::slice::from_raw_parts(thunk.as_ptr(), len) };
-            (thunk.as_ptr() as usize, Some(thunk_data))
+        // Placed in the arena: a thunk jumping on to the destination when it
+        // is too far for the patch to reach, then the relocated original.
+        // `place` may assemble more than once; the last layout is the one
+        // placed.
+        let mut layout = None;
+        let placed_at = self.arena.place(Some(target_address), &mut |at| {
+            let thunk = if near {
+                Vec::new()
+            } else {
+                asm::patch(at, destination)?
+            };
+            let patch = asm::patch(target_address, if near { destination } else { at })?;
+            let original_at = at + thunk.len();
+            let original =
+                unsafe { asm::relocate(target_code, target_address, original_at, patch.len())? };
+
+            let mut bytes = thunk;
+            let thunk_len = bytes.len();
+            bytes.extend_from_slice(&original);
+            layout = Some((thunk_len, bytes.len(), patch));
+            Ok(bytes)
+        })?;
+        let (thunk_len, len, patch_data) = layout.expect("place assembles the code it places");
+
+        let placed = |start: usize, end: usize| unsafe {
+            std::slice::from_raw_parts(placed_at.as_ptr().add(start), end - start)
         };
-
-        let patch_data = asm::patch(target_address, jump_to)?;
-        let original_instructions = unsafe { decodable_code(target) }[..patch_data.len()].to_vec();
+        let thunk_data = (!near).then(|| placed(0, thunk_len));
+        let original_instructions = target_code[..patch_data.len()].to_vec();
 
         Ok(MiniHook {
             data: MiniHookData {
                 symbol_address: target,
                 thunk_data,
+                original_fn_call_stub_data: placed(thunk_len, len),
                 patch_data,
                 original_instructions,
             },

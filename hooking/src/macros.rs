@@ -12,8 +12,8 @@ pub trait MacroHookKind: Sized {
     /// As for [`Hook::by_name`] or [`MiniHook::by_name`].
     unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self>;
 
-    /// The original function, if this kind of hook can call it.
-    fn original_function(&self) -> Option<NonNull<c_void>>;
+    /// The hooked function's original code.
+    fn original_function(&self) -> NonNull<c_void>;
 
     /// # Safety
     /// As for [`Hook::apply_hook`].
@@ -29,8 +29,8 @@ impl MacroHookKind for Hook<'static> {
         unsafe { Hook::by_name(module, symbol, destination) }
     }
 
-    fn original_function(&self) -> Option<NonNull<c_void>> {
-        Some(Hook::original_function(self))
+    fn original_function(&self) -> NonNull<c_void> {
+        Hook::original_function(self)
     }
 
     unsafe fn apply_hook(&mut self) -> Result<()> {
@@ -47,8 +47,8 @@ impl MacroHookKind for MiniHook<'static> {
         unsafe { MiniHook::by_name(module, symbol, destination) }
     }
 
-    fn original_function(&self) -> Option<NonNull<c_void>> {
-        None
+    fn original_function(&self) -> NonNull<c_void> {
+        MiniHook::original_function(self)
     }
 
     unsafe fn apply_hook(&mut self) -> Result<()> {
@@ -87,7 +87,7 @@ pub struct StaticHook<H = Hook<'static>>(OnceLock<Initialized<H>>);
 struct Initialized<H> {
     hook: Mutex<MacroHook<H>>,
     /// Kept outside the mutex so hooks can read it without locking.
-    original_function: Option<NonNull<c_void>>,
+    original_function: NonNull<c_void>,
 }
 
 // The original function is only ever called, never written through.
@@ -135,7 +135,7 @@ pub unsafe fn init_hook<H: MacroHookKind>(
 }
 
 pub fn original_function<H>(static_hook: &StaticHook<H>) -> Option<NonNull<c_void>> {
-    static_hook.0.get()?.original_function
+    Some(static_hook.0.get()?.original_function)
 }
 
 /// # Safety

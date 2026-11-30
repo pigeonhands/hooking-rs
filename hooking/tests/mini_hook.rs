@@ -1,7 +1,8 @@
-//! `MiniHook` jumps straight to its destination, without relocating any of
-//! the target's instructions.
+//! `MiniHook` jumps straight to its destination, with no trampoline, and can
+//! still call the original.
 
 use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hooking::MiniHook;
 use hooking::arena::{CodeArena, SealedArena};
@@ -11,19 +12,13 @@ type ReturnsU32 = extern "C" fn() -> u32;
 /// `mov eax, 42; ret`: only one byte longer than a rel32 jump.
 const RETURN_42: &[u8] = &[0xB8, 0x2A, 0x00, 0x00, 0x00, 0xC3];
 
-/// Counts to 10 in a loop that branches back into its first 5 bytes, which
-/// a relocated copy of those bytes couldn't do:
-///     xor eax, eax
-/// 2:  inc eax
-///     cmp eax, 10
-///     jne 2b
-///     ret
-const COUNT_TO_10: &[u8] = &[
+/// `xor eax, eax; ret`, shorter than the patch, then `int3` padding as a
+/// compiler would align the next function. The relocated original is a copy
+/// of the whole function, as its `ret` comes before the jump back.
+const RETURN_0_PADDED: &[u8] = &[
     0x31, 0xC0, // xor eax, eax
-    0xFF, 0xC0, // inc eax
-    0x83, 0xF8, 0x0A, // cmp eax, 10
-    0x75, 0xF9, // jne -7
     0xC3, // ret
+    0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC,
 ];
 
 extern "C" fn returns_7() -> u32 {
@@ -67,10 +62,34 @@ fn replaces_a_tiny_function() {
     assert_replaces(place(&arena, RETURN_42), RETURN_42.len(), 42);
 }
 
+/// The original function `plus_one` calls, set by `calls_the_original`.
+static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn plus_one() -> u32 {
+    let original: ReturnsU32 = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
+    original() + 1
+}
+
+// One test for both targets, as they share `ORIGINAL`.
 #[test]
-fn replaces_a_function_that_branches_into_the_patch() {
+fn calls_the_original() {
     let arena = SealedArena::new();
-    assert_replaces(place(&arena, COUNT_TO_10), COUNT_TO_10.len(), 10);
+    for (code, expected) in [(RETURN_42, 42), (RETURN_0_PADDED, 0)] {
+        let function = place(&arena, code);
+        let call = || black_box(function)();
+
+        let mut hook =
+            unsafe { MiniHook::create(function as *mut u8, plus_one as *mut u8).unwrap() };
+        ORIGINAL.store(
+            hook.original_function().as_ptr() as usize,
+            Ordering::Release,
+        );
+
+        unsafe { hook.apply_hook().unwrap() };
+        assert_eq!(call(), expected + 1);
+        unsafe { hook.remove_hook().unwrap() };
+        assert_eq!(call(), expected);
+    }
 }
 
 #[test]
@@ -121,9 +140,12 @@ mod mini_hook_macro {
 
         unsafe { fake_getpid::enable_hook().unwrap() };
         let hooked = std::process::id();
+        let original = unsafe { fake_getpid::original_function().unwrap() };
+        let from_original = original();
         unsafe { fake_getpid::disable_hook().unwrap() };
 
         assert_eq!(hooked, FAKE_PID);
+        assert_eq!(from_original as u32, real);
         assert_eq!(std::process::id(), real);
     }
 }
