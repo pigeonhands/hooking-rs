@@ -84,9 +84,7 @@ impl Hook<'static> {
         dispatch: SavedRegsDispatch,
     ) -> Result<Self> {
         SAVE_REGISTERS_DISPATCH.store(dispatch as usize, std::sync::atomic::Ordering::Release);
-        unsafe {
-            Self::create(target, save_registers_trampoline as *mut u8)
-        }
+        unsafe { Self::create(target, save_registers_trampoline as *mut u8) }
     }
 }
 
@@ -428,17 +426,29 @@ mod save_registers {
     impl DispatchResult {
         /// Restore registers and call the original.
         pub fn passthrough() -> Self {
-            Self { action: 0, int_val: 0, float_val: 0.0 }
+            Self {
+                action: 0,
+                int_val: 0,
+                float_val: 0.0,
+            }
         }
 
         /// Return immediately with `val` in `rax`.
         pub fn override_int(val: u64) -> Self {
-            Self { action: 1, int_val: val, float_val: 0.0 }
+            Self {
+                action: 1,
+                int_val: val,
+                float_val: 0.0,
+            }
         }
 
         /// Return immediately with `val` in `xmm0`.
         pub fn override_float(val: f64) -> Self {
-            Self { action: 2, int_val: 0, float_val: val }
+            Self {
+                action: 2,
+                int_val: 0,
+                float_val: val,
+            }
         }
     }
 
@@ -463,8 +473,7 @@ mod save_registers {
         result: *mut DispatchResult,
     ) {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let dispatch_addr =
-                SAVE_REGISTERS_DISPATCH.load(std::sync::atomic::Ordering::Acquire);
+            let dispatch_addr = SAVE_REGISTERS_DISPATCH.load(std::sync::atomic::Ordering::Acquire);
             if dispatch_addr == 0 {
                 unsafe { *result = DispatchResult::passthrough() };
                 return;
@@ -613,14 +622,12 @@ mod save_registers {
         int_regs: *const u64,
         sse_regs: *const [u8; 16],
     ) -> CallResult {
-        let mut result = CallResult { int_val: 0, float_val: 0.0 };
+        let mut result = CallResult {
+            int_val: 0,
+            float_val: 0.0,
+        };
         unsafe {
-            call_original_trampoline(
-                original,
-                int_regs,
-                sse_regs,
-                &mut result as *mut CallResult,
-            );
+            call_original_trampoline(original, int_regs, sse_regs, &mut result as *mut CallResult);
         }
         result
     }
@@ -645,12 +652,10 @@ mod save_registers {
             "push rbx",
             "push rbp",
             "mov rbp, rsp",
-
             // Save original fn ptr and result ptr (they'll be clobbered
             // when we load the target's argument registers).
-            "mov rbx, rdi",         // original
-            "push rcx",             // result ptr at [rbp-16]
-
+            "mov rbx, rdi", // original
+            "push rcx",     // result ptr at [rbp-16]
             // Load SSE registers from rdx.
             "movdqu xmm0, [rdx+0x00]",
             "movdqu xmm1, [rdx+0x10]",
@@ -660,29 +665,25 @@ mod save_registers {
             "movdqu xmm5, [rdx+0x50]",
             "movdqu xmm6, [rdx+0x60]",
             "movdqu xmm7, [rdx+0x70]",
-
             // Load integer registers from rsi (do this last — clobbers
             // rsi and rdi which we were using for our own args).
             "mov r9,  [rsi+40]",
             "mov r8,  [rsi+32]",
             "mov rcx, [rsi+24]",
             "mov rdx, [rsi+16]",
-            "mov rax, rsi",         // save rsi ptr before clobbering
+            "mov rax, rsi", // save rsi ptr before clobbering
             "mov rsi, [rax+8]",
             "mov rdi, [rax+0]",
-
             // Align stack for the call: rbp is 16-aligned, we pushed
             // one extra (rcx), so rsp = rbp - 8 which is 16+8. Sub 8
             // to get 16-aligned before the call instruction.
             "sub rsp, 8",
             "call rbx",
             "add rsp, 8",
-
             // Write return values to CallResult.
-            "mov rcx, [rbp-16]",    // result ptr
-            "mov [rcx], rax",       // int_val = rax
+            "mov rcx, [rbp-16]",   // result ptr
+            "mov [rcx], rax",      // int_val = rax
             "movsd [rcx+8], xmm0", // float_val = xmm0
-
             "mov rsp, rbp",
             "pop rbp",
             "pop rbx",

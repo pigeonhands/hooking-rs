@@ -70,8 +70,7 @@ fn passthrough_preserves_arguments_and_return() {
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let target = jit_style_function as *mut u8;
-    let mut hook =
-        unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
+    let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
 
     // Before hook: verify function works.
     assert_eq!(jit_style_function(10, 20), 72);
@@ -92,8 +91,7 @@ fn override_replaces_return_value() {
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let target = jit_style_function as *mut u8;
-    let mut hook =
-        unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
+    let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
     unsafe { hook.apply_hook().unwrap() };
 
     // Passthrough first.
@@ -116,8 +114,7 @@ fn smaller_frame_function_works() {
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let target = jit_style_function_80 as *mut u8;
-    let mut hook =
-        unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
+    let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
     unsafe { hook.apply_hook().unwrap() };
 
     assert_eq!(jit_style_function_80(10, 20), 130);

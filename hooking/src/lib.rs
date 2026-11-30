@@ -22,8 +22,7 @@ pub use hooks::{Hook, HookData, HookWriter};
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
-    CallResult, DispatchResult, HookAction, SavedRegs, SavedRegsDispatch,
-    call_with_saved_regs,
+    CallResult, DispatchResult, HookAction, SavedRegs, SavedRegsDispatch, call_with_saved_regs,
 };
 
 #[cfg(target_arch = "x86_64")]
