@@ -3,8 +3,18 @@
 #![cfg(target_arch = "x86_64")]
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use hooking::{DispatchResult, HookWriter};
+
+/// Held by each test while it runs. The tests patch the same functions and
+/// share `OVERRIDE_VALUE`, so they can't run in parallel.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    // A failed test poisons the lock; the next test can still run.
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// A dispatch function that either passes through or overrides based on
 /// a global flag.
@@ -67,6 +77,7 @@ extern "C" fn jit_style_function_80(a: u64, b: u64) -> u64 {
 
 #[test]
 fn passthrough_preserves_arguments_and_return() {
+    let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let target = jit_style_function as *mut u8;
@@ -88,6 +99,7 @@ fn passthrough_preserves_arguments_and_return() {
 
 #[test]
 fn override_replaces_return_value() {
+    let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let target = jit_style_function as *mut u8;
@@ -111,6 +123,7 @@ fn override_replaces_return_value() {
 
 #[test]
 fn smaller_frame_function_works() {
+    let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let target = jit_style_function_80 as *mut u8;
@@ -130,6 +143,7 @@ fn smaller_frame_function_works() {
 
 #[test]
 fn works_with_hookwriter_and_protect_patcher() {
+    let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
     let patcher = hooking::patch::ProtectPatcher::new();
