@@ -1,7 +1,6 @@
-//! Hook a function with a **closure** detour, using
-//! `HookBuilder::save_registers_fn`. The closure captures state, reads the
-//! saved argument registers through [`Dispatch`], and overrides the return —
-//! no global dispatch table, and the hook owns the closure.
+//! Hook a function with a **closure** detour, then **swap the detour** while the
+//! hook is live — using `HookBuilder::save_registers_fn` and the returned
+//! `SavedRegisterHook`'s `set_detour` / `set_dispatch`.
 
 use std::hint::black_box;
 
@@ -13,30 +12,48 @@ pub extern "C" fn add(a: u64, b: u64) -> u64 {
     a + b
 }
 
-fn main() {
-    let bias = 100u64; // captured by the detour
+/// A raw dispatch that lets the original run unchanged.
+extern "C" fn passthrough(_: usize, _: *mut u64, _: *mut [u8; 16]) -> DispatchResult {
+    DispatchResult::Passthrough
+}
 
-    // `save_registers_fn` returns a `SavedRegisterHook` that owns the closure
-    // and derefs to `Hook`, so `apply_hook` / `remove_hook` work directly.
+fn call() -> u64 {
+    add(black_box(2), black_box(3))
+}
+
+fn main() {
+    let bias = 100u64; // captured by the first detour
+
+    // A closure detour. The returned `SavedRegisterHook` owns the closure and
+    // derefs to `Hook`, so `apply_hook` works directly.
     let mut hook = unsafe {
         HookBuilder::at(add as *mut u8).save_registers_fn(move |d: Dispatch| {
-            let a = d.regs.read_int(0);
-            let b = d.regs.read_int(1);
-            println!("  add({a}, {b}) hooked; returning a + b + {bias}");
-            DispatchResult::OverrideInt(a + b + bias)
+            DispatchResult::OverrideInt(d.regs.read_int(0) + d.regs.read_int(1) + bias)
         })
     }
     .expect("install closure hook");
-
     unsafe { hook.apply_hook().unwrap() };
-    let r = add(black_box(2), black_box(3));
-    println!("add(2, 3) = {r}");
-    assert_eq!(r, 2 + 3 + 100);
+    println!("closure #1 (a + b + 100): add(2, 3) = {}", call());
+    assert_eq!(call(), 105);
+
+    // Swap to a different closure — no re-create, same hook.
+    unsafe {
+        hook.set_detour(|d: Dispatch| {
+            DispatchResult::OverrideInt(d.regs.read_int(0) * d.regs.read_int(1))
+        })
+        .unwrap()
+    };
+    println!("closure #2 (a * b):       add(2, 3) = {}", call());
+    assert_eq!(call(), 6);
+
+    // Swap to a raw passthrough dispatch (frees the closure, no allocation now).
+    unsafe { hook.set_dispatch(passthrough).unwrap() };
+    println!("raw passthrough:          add(2, 3) = {}", call());
+    assert_eq!(call(), 5);
 
     unsafe { hook.remove_hook().unwrap() };
-    let r = add(black_box(2), black_box(3));
-    println!("unhooked: add(2, 3) = {r}");
-    assert_eq!(r, 5);
+    println!("unhooked:                 add(2, 3) = {}", call());
+    assert_eq!(call(), 5);
 
     println!("ok");
 }

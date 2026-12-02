@@ -4,6 +4,7 @@ use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
 use super::HookWriter;
+use super::builder::HookBuilder;
 use super::patch_state::PatchState;
 use super::writer::decodable_code;
 use crate::asm;
@@ -54,8 +55,11 @@ impl MiniHook<'static> {
         symbol: &CStr,
         destination: *mut u8,
     ) -> Result<Self> {
-        let hook_writer = HookWriter::from_static();
-        unsafe { hook_writer.create_mini_hook_by_name(module, symbol, destination) }
+        let builder = match module {
+            Some(module) => HookBuilder::in_module(module, symbol),
+            None => HookBuilder::by_name(symbol),
+        };
+        unsafe { builder.mini(destination) }
     }
 
     /// Create a mini hook on `target` using the default arena and patcher.
@@ -63,15 +67,7 @@ impl MiniHook<'static> {
     /// # Safety
     /// As for [`Hook::create`](super::Hook::create).
     pub unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        let hook_writer = HookWriter::from_static();
-        unsafe {
-            hook_writer.create_mini_hook(
-                NonNull::new(target as *mut _)
-                    .ok_or(HookingError::InvalidTarget(target as *const _))?,
-                NonNull::new(destination as *mut _)
-                    .ok_or(HookingError::InvalidDestination(destination as *const _))?,
-            )
-        }
+        unsafe { HookBuilder::at(target).mini(destination) }
     }
 }
 

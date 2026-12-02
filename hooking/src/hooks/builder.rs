@@ -16,6 +16,8 @@ use super::save_registers::{
     DispatchResult, SaveRegsEntry, SavedRegs, SavedRegsDispatch, raw_entry,
 };
 #[cfg(target_arch = "x86_64")]
+use crate::arena::CodeArena;
+#[cfg(target_arch = "x86_64")]
 use std::ops::{Deref, DerefMut};
 
 /// What a [`HookBuilder`] places a hook on: a resolved address, or a symbol to
@@ -117,19 +119,36 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         unsafe { self.writer.create_hook(target, destination) }
     }
 
+    /// Install a [`MiniHook`](super::MiniHook): a trampoline-less detour that
+    /// jumps straight to `destination`, leaving r10/r11 untouched.
+    ///
+    /// # Safety
+    /// The target must be a function at least as long as the patch, and
+    /// `destination` must match its signature and calling convention.
+    pub unsafe fn mini(self, destination: *mut u8) -> Result<super::MiniHook<'w>> {
+        let target = unsafe { self.target.resolve()? };
+        let destination = std::ptr::NonNull::new(destination as *mut c_void)
+            .ok_or(HookingError::InvalidDestination(destination as *const _))?;
+        unsafe { self.writer.create_mini_hook(target, destination) }
+    }
+
     /// Install a save-registers hook with a raw, signature-agnostic `dispatch`.
+    /// No allocation: the returned [`SavedRegisterHook`] has no owned closure
+    /// (its `detour` is `None`), and still lets the dispatch be swapped later
+    /// with [`set_dispatch`](SavedRegisterHook::set_dispatch).
     ///
     /// # Safety
     /// The target must point to the start of a function.
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn save_registers(self, dispatch: SavedRegsDispatch) -> Result<Hook<'w>> {
+    pub unsafe fn save_registers(
+        self,
+        dispatch: SavedRegsDispatch,
+    ) -> Result<SavedRegisterHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        unsafe {
-            self.writer.install_save_registers(
-                target,
-                [raw_entry as SaveRegsEntry as usize, dispatch as usize],
-            )
-        }
+        let arena = self.writer.arena;
+        let context = [raw_entry as SaveRegsEntry as usize, dispatch as usize];
+        let hook = unsafe { self.writer.install_save_registers(target, context)? };
+        Ok(SavedRegisterHook::new(hook, arena, None))
     }
 
     /// Install a save-registers hook whose detour is a Rust closure. The closure
@@ -144,16 +163,11 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
         let target = unsafe { self.target.resolve()? };
-        // Box twice: the context data slot is a thin pointer, but `dyn Fn` is a
-        // fat pointer, so store a thin pointer to the boxed trait object.
-        let detour: BoxedDetour = Box::new(detour);
-        let detour_ptr = Box::into_raw(Box::new(detour));
+        let arena = self.writer.arena;
+        let detour_ptr = box_detour(detour);
         let context = [closure_entry as SaveRegsEntry as usize, detour_ptr as usize];
         match unsafe { self.writer.install_save_registers(target, context) } {
-            Ok(hook) => Ok(SavedRegisterHook {
-                hook,
-                detour: detour_ptr,
-            }),
+            Ok(hook) => Ok(SavedRegisterHook::new(hook, arena, Some(detour_ptr))),
             Err(e) => {
                 // Installation failed; reclaim the closure so it isn't leaked.
                 drop(unsafe { Box::from_raw(detour_ptr) });
@@ -191,20 +205,109 @@ extern "C" fn closure_entry(
     })
 }
 
-/// A save-registers hook whose detour is a Rust closure (from
-/// [`HookBuilder::save_registers_fn`]). It owns the boxed closure and frees it
-/// on drop, and derefs to the underlying [`Hook`] for `apply_hook` / etc.
+/// Box a detour closure down to a thin pointer for the context data slot: that
+/// slot holds one pointer, but `dyn Fn` is a fat pointer, so box the boxed
+/// trait object and store the (thin) pointer to it.
+#[cfg(target_arch = "x86_64")]
+fn box_detour<F>(detour: F) -> *mut BoxedDetour
+where
+    F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
+{
+    let detour: BoxedDetour = Box::new(detour);
+    Box::into_raw(Box::new(detour))
+}
+
+/// A save-registers hook, as returned by [`HookBuilder::save_registers`] (a raw
+/// dispatch — no allocation, `detour` is `None`) and
+/// [`HookBuilder::save_registers_fn`] (a closure it owns and frees on drop).
+///
+/// It derefs to the underlying [`Hook`], so `apply_hook` / `remove_hook` /
+/// `original_function` work directly; converts to a bare [`Hook`] with
+/// `.into()`; and its dispatch can be swapped while the hook is live with
+/// [`set_dispatch`](Self::set_dispatch) / [`set_detour`](Self::set_detour).
 #[cfg(target_arch = "x86_64")]
 pub struct SavedRegisterHook<'a> {
     hook: Hook<'a>,
-    detour: *mut BoxedDetour,
+    /// Address of this hook's context slot (`original - 16`).
+    context_at: usize,
+    /// The arena the hook's code lives in, used to rewrite the context slot.
+    arena: &'a dyn CodeArena,
+    /// The owned closure, if the detour is one; `None` for a raw `fn`.
+    detour: Option<*mut BoxedDetour>,
 }
 
-// The closure is `Send + Sync`, so the hook that owns it is too.
+// The detour is `Send + Sync`, so the hook that owns it is too.
 #[cfg(target_arch = "x86_64")]
 unsafe impl Send for SavedRegisterHook<'_> {}
 #[cfg(target_arch = "x86_64")]
 unsafe impl Sync for SavedRegisterHook<'_> {}
+
+#[cfg(target_arch = "x86_64")]
+impl<'a> SavedRegisterHook<'a> {
+    fn new(hook: Hook<'a>, arena: &'a dyn CodeArena, detour: Option<*mut BoxedDetour>) -> Self {
+        let context_at =
+            hook.original_function().as_ptr() as usize - 2 * std::mem::size_of::<usize>();
+        Self {
+            hook,
+            context_at,
+            arena,
+            detour,
+        }
+    }
+
+    /// Overwrite this hook's `[entry_fn, data]` context slot through the arena
+    /// (which writes via its writable view of the hook's code).
+    unsafe fn write_context(&self, context: [usize; 2]) -> Result<()> {
+        let mut bytes = [0u8; 16];
+        bytes[..8].copy_from_slice(&context[0].to_ne_bytes());
+        bytes[8..].copy_from_slice(&context[1].to_ne_bytes());
+        unsafe { self.arena.write_at(self.context_at, &bytes) }
+    }
+
+    fn free_detour(&mut self) {
+        if let Some(ptr) = self.detour.take() {
+            drop(unsafe { Box::from_raw(ptr) });
+        }
+    }
+
+    /// Replace the detour with a raw dispatch function, freeing any previously
+    /// owned closure. Takes effect on the next call to the hooked function.
+    ///
+    /// # Safety
+    /// `dispatch` must handle the target's calling convention (as for
+    /// [`HookBuilder::save_registers`]), and the hooked function must not be
+    /// called concurrently during the swap.
+    pub unsafe fn set_dispatch(&mut self, dispatch: SavedRegsDispatch) -> Result<()> {
+        unsafe { self.write_context([raw_entry as SaveRegsEntry as usize, dispatch as usize])? };
+        self.free_detour();
+        Ok(())
+    }
+
+    /// Replace the detour with a Rust closure, which this hook now owns, freeing
+    /// any previously owned closure. Takes effect on the next call.
+    ///
+    /// # Safety
+    /// The hooked function must not be called concurrently during the swap.
+    pub unsafe fn set_detour<F>(&mut self, detour: F) -> Result<()>
+    where
+        F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
+    {
+        let detour_ptr = box_detour(detour);
+        match unsafe {
+            self.write_context([closure_entry as SaveRegsEntry as usize, detour_ptr as usize])
+        } {
+            Ok(()) => {
+                self.free_detour();
+                self.detour = Some(detour_ptr);
+                Ok(())
+            }
+            Err(e) => {
+                drop(unsafe { Box::from_raw(detour_ptr) });
+                Err(e)
+            }
+        }
+    }
+}
 
 #[cfg(target_arch = "x86_64")]
 impl<'a> Deref for SavedRegisterHook<'a> {
@@ -221,12 +324,25 @@ impl<'a> DerefMut for SavedRegisterHook<'a> {
     }
 }
 
+/// Converts into a bare [`Hook`], **leaking** any owned closure so the hook
+/// keeps working without the wrapper (the dispatch can then no longer be
+/// swapped). A raw-`fn` hook owns no closure, so nothing leaks.
+#[cfg(target_arch = "x86_64")]
+impl<'a> From<SavedRegisterHook<'a>> for Hook<'a> {
+    fn from(hook: SavedRegisterHook<'a>) -> Hook<'a> {
+        // The `Drop` frees the closure, so move the inner hook out without
+        // running it; the closure (if any) is deliberately leaked.
+        let hook = std::mem::ManuallyDrop::new(hook);
+        unsafe { std::ptr::read(&hook.hook) }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 impl Drop for SavedRegisterHook<'_> {
     fn drop(&mut self) {
-        // Free the boxed closure. The hook is removed by `Hook`'s own teardown;
-        // keeping the hook applied past this drop is the caller's responsibility
-        // (as with a raw `Hook`), so leak it with `std::mem::forget` to persist.
-        drop(unsafe { Box::from_raw(self.detour) });
+        // Free the owned closure, if any. Keeping the hook applied past this
+        // drop is the caller's responsibility (as with a raw `Hook`): `.into()`
+        // a `Hook` or `std::mem::forget` the wrapper to persist it.
+        self.free_detour();
     }
 }

@@ -86,7 +86,7 @@ impl Hook<'static> {
         target: *mut u8,
         dispatch: SavedRegsDispatch,
     ) -> Result<Self> {
-        unsafe { HookBuilder::at(target).save_registers(dispatch) }
+        Ok(unsafe { HookBuilder::at(target).save_registers(dispatch)? }.into())
     }
 }
 
