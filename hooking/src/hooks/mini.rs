@@ -4,7 +4,8 @@ use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
 use super::patch_state::PatchState;
-use super::{HookWriter, decodable_code};
+use super::writer::decodable_code;
+use super::HookWriter;
 use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::sys;
