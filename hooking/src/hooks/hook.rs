@@ -91,9 +91,18 @@ impl Hook<'static> {
 }
 
 impl<'a> Hook<'a> {
-    /// Build a hook from freshly written table data and the patcher that will
-    /// apply it. Used by [`HookWriter`](super::writer::HookWriter).
-    pub(in crate::hooks) fn new(data: HookData<'a>, patcher: &'a dyn PatchWriter) -> Self {
+    /// Build a hook from already-written table data and the patcher that will
+    /// apply and remove it. The hook starts un-applied — call
+    /// [`apply_hook`](Self::apply_hook) to patch the target.
+    ///
+    /// This is the seam most callers don't need:
+    /// [`HookWriter`](super::writer::HookWriter) and [`HookBuilder`] call it for
+    /// you. Reach for it directly only when you obtained [`HookData`] yourself
+    /// — e.g. from
+    /// [`HookWriter::write_hook_table`](super::writer::HookWriter::write_hook_table),
+    /// which writes the hook into the arena without patching — and want a
+    /// [`Hook`] to manage applying it.
+    pub fn new(data: HookData<'a>, patcher: &'a dyn PatchWriter) -> Self {
         Self {
             data,
             state: PatchState::new(patcher),
@@ -138,11 +147,29 @@ impl<'a> Hook<'a> {
     }
 }
 
+/// The parts of a built hook: the code written into a
+/// [`CodeArena`](crate::arena::CodeArena) (borrowed from it for `'a`) plus the
+/// patch to apply. Returned by
+/// [`HookWriter::write_hook_table`](super::writer::HookWriter::write_hook_table);
+/// pair it with a patcher through [`Hook::new`] to get an applyable [`Hook`].
 #[derive(Debug)]
 pub struct HookData<'a> {
+    /// Address of the hooked function — where [`patch_data`](Self::patch_data)
+    /// is written to redirect calls, and restored from
+    /// [`original_instructions`](Self::original_instructions) on removal.
     pub symbol_address: NonNull<ffi::c_void>,
+    /// The hook's trampoline, placed in the arena: it records this hook's
+    /// original-stub address and jumps to the detour.
     pub trampoline_data: &'a [u8],
+    /// The target's overwritten instructions, relocated into the arena with a
+    /// jump back to the rest of the target. Running this calls the original
+    /// function while the hook is applied; [`Hook::original_function`] returns a
+    /// pointer to it.
     pub original_fn_call_stub_data: &'a [u8],
+    /// The bytes written over the start of the target to jump into the
+    /// trampoline — what [`apply_hook`](Hook::apply_hook) installs.
     pub patch_data: Vec<u8>,
+    /// The target's original bytes, saved so [`remove_hook`](Hook::remove_hook)
+    /// can restore them.
     pub original_instructions: Vec<u8>,
 }
