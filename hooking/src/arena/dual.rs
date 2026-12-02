@@ -93,4 +93,23 @@ impl CodeArena for DualMappedArena {
             chunk = None;
         }
     }
+
+    unsafe fn write_at(&self, at: usize, bytes: &[u8]) -> Result<()> {
+        let chunks = self.chunks.lock().map_err(|_| MemoryError::PoisonedLock)?;
+        for chunk in chunks.iter() {
+            let base = chunk.map.rx.as_ptr() as usize;
+            if at >= base && at + bytes.len() <= base + chunk.used {
+                let offset = at - base;
+                // Write through the read/write alias of the same physical
+                // memory, then flush the executable alias.
+                unsafe {
+                    let rw = chunk.map.rw.add(offset);
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), rw.as_ptr(), bytes.len());
+                    sys::flush_icache(chunk.map.rx.add(offset), bytes.len());
+                }
+                return Ok(());
+            }
+        }
+        Err(MemoryError::BadAdress(at as *const _).into())
+    }
 }

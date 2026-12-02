@@ -6,6 +6,7 @@ use std::fmt::Debug;
 use std::ptr::NonNull;
 
 use crate::error::Result;
+use crate::mem::MemoryError;
 
 mod dual;
 mod sealed;
@@ -26,6 +27,19 @@ pub trait CodeArena: Debug + Send + Sync {
     /// given the address its code will be placed at. If the code doesn't fit
     /// there, `assemble` is called again with a new address.
     fn place(&self, near: Option<usize>, assemble: &mut Assemble) -> Result<NonNull<u8>>;
+
+    /// Overwrite `bytes` of already-placed code at executable address `at`,
+    /// through whatever writable view of it the arena keeps — used to update a
+    /// hook's per-hook data after placement. The default returns an error;
+    /// arenas that support it (the built-in ones do) override it.
+    ///
+    /// # Safety
+    /// `at..at + bytes.len()` must lie within a single region this arena
+    /// placed, and `bytes` must keep it valid for whatever runs or reads it.
+    unsafe fn write_at(&self, at: usize, bytes: &[u8]) -> Result<()> {
+        let _ = bytes;
+        Err(MemoryError::BadAdress(at as *const _).into())
+    }
 }
 
 #[cfg(test)]

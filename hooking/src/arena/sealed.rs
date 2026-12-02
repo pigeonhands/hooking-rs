@@ -2,7 +2,7 @@ use std::ptr::NonNull;
 
 use super::{Assemble, CodeArena};
 use crate::error::Result;
-use crate::mem::Protection;
+use crate::mem::{MemoryError, Protection};
 use crate::sys;
 
 /// Gives each piece of code fresh read/write memory, which is made
@@ -62,5 +62,22 @@ impl CodeArena for SealedArena {
             }
             return Ok(memory);
         }
+    }
+
+    unsafe fn write_at(&self, at: usize, bytes: &[u8]) -> Result<()> {
+        // Sealed memory is plain RX pages: flip the affected pages to RW,
+        // write, then seal them back to RX.
+        let page = sys::page_size();
+        let base = at & !(page - 1);
+        let span = sys::align_up(at + bytes.len(), page) - base;
+        let page_ptr =
+            NonNull::new(base as *mut u8).ok_or(MemoryError::BadAdress(at as *const _))?;
+        unsafe {
+            sys::protect(page_ptr, span, Protection::ReadWrite)?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len());
+            sys::protect(page_ptr, span, Protection::ReadExecute)?;
+            sys::flush_icache(page_ptr, span);
+        }
+        Ok(())
     }
 }
