@@ -149,7 +149,7 @@ impl SavedRegs {
 /// the discriminant from `rax` and the payload from `rdx`. On Win64 the 16-byte
 /// value comes back through the hidden return pointer the trampoline provides.
 ///
-/// Under the `reflect` feature it derives [`facet::Facet`] so a consumer (e.g. a
+/// Under the `reflect` feature it derives `facet::Facet` so a consumer (e.g. a
 /// scripting runtime) can register it as a native enum and return it directly.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(C, u64)]

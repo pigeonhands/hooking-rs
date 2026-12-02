@@ -8,10 +8,10 @@ use std::ffi::c_void;
 use crate::error::{HookingError, Result};
 use crate::patch::PatchWriter;
 
-use super::patch_state::PatchState;
-use super::writer::HookWriter;
 #[cfg(target_arch = "x86_64")]
 use super::SavedRegsDispatch;
+use super::patch_state::PatchState;
+use super::writer::HookWriter;
 
 #[derive(Debug)]
 pub struct Hook<'a> {
@@ -56,12 +56,15 @@ impl Hook<'static> {
     /// Like [`Hook::create`], but the trampoline saves all argument registers
     /// (integer and SSE) before calling `dispatch` with pointers to the saved
     /// state. The caller doesn't need to know the target's signature — the
-    /// dispatch function reads and writes arguments through [`SavedRegs`] and
-    /// signals the outcome through [`DispatchResult`].
+    /// dispatch function reads and writes arguments through
+    /// [`SavedRegs`](super::SavedRegs) and signals the outcome through
+    /// [`DispatchResult`](super::DispatchResult).
     ///
-    /// The dispatch function is keyed by the original-function stub address
-    /// (the first argument), so the caller can register per-hook callback data
-    /// in its own global table.
+    /// `dispatch` receives the original-function stub address as its first
+    /// argument; each hook stores its own dispatch, so several targets can be
+    /// hooked independently. For a higher-level detour that takes (and owns) a
+    /// Rust closure instead of a raw function, see
+    /// [`HookBuilder::save_registers_fn`](super::HookBuilder::save_registers_fn).
     ///
     /// ```no_run
     /// # use hooking::hooks::{Hook, SavedRegs, DispatchResult};

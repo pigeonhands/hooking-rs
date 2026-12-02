@@ -2,6 +2,7 @@
 //! into an arena, the [`MiniHook`] variant, and (on x86-64) the save-registers
 //! dispatch API.
 
+mod builder;
 mod hook;
 mod kind;
 mod mini;
@@ -14,6 +15,9 @@ mod save_registers;
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 
+pub use self::builder::HookBuilder;
+#[cfg(target_arch = "x86_64")]
+pub use self::builder::{Dispatch, SavedRegisterHook};
 pub use self::hook::{Hook, HookData};
 pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};

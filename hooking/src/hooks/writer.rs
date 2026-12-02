@@ -15,7 +15,9 @@ use crate::sys;
 
 use super::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
-use super::save_registers::{SaveRegsEntry, SavedRegsDispatch, raw_entry, save_registers_trampoline};
+use super::save_registers::{
+    SaveRegsEntry, SavedRegsDispatch, raw_entry, save_registers_trampoline,
+};
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
