@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicUsize;
+use std::ffi::c_void;
 
 #[cfg(not(windows))]
 mod sysv;
@@ -13,9 +13,23 @@ use self::abi::call_original_trampoline;
 pub(in crate::hooks) use self::abi::save_registers_trampoline;
 pub use self::abi::{INT_ARG_REGS, SSE_ARG_REGS};
 
-/// The dispatch function currently in use. Set by `create_save_registers`
-/// before the hook is applied, read by the trampoline's dispatch shim.
-pub(super) static SAVE_REGISTERS_DISPATCH: AtomicUsize = AtomicUsize::new(0);
+/// A per-hook save-registers entry. The fixed dispatch shim reads it, together
+/// with a data pointer, from the hook's own context (placed just before the
+/// original stub) and calls it — so each hook carries its own dispatch instead
+/// of sharing one global function. `data` is the entry's to interpret.
+pub(in crate::hooks) type SaveRegsEntry =
+    extern "C" fn(usize, *mut u64, *mut [u8; 16], *mut c_void) -> DispatchResult;
+
+/// Entry adapter for a raw [`SavedRegsDispatch`]: `data` is the dispatch pointer.
+pub(in crate::hooks) extern "C" fn raw_entry(
+    original: usize,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+    data: *mut c_void,
+) -> DispatchResult {
+    let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(data) };
+    dispatch(original, int_regs, sse_regs)
+}
 
 /// The function signature the naked trampoline calls. The consumer
 /// provides this — hooking-rs only provides the trampoline that saves
@@ -176,12 +190,17 @@ extern "C" fn save_registers_dispatch_shim(
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let dispatch_addr = SAVE_REGISTERS_DISPATCH.load(std::sync::atomic::Ordering::Acquire);
-        if dispatch_addr == 0 {
+        // Each hook carries its own dispatch: the (entry-fn, data) context sits
+        // immediately before its original stub, so read it at `original - 16`.
+        // The context is baked right after the (variable-length) trampoline, so
+        // it isn't necessarily 8-aligned — read it unaligned.
+        let ctx = (original - 2 * std::mem::size_of::<usize>()) as *const [usize; 2];
+        let [entry_fn, data] = unsafe { std::ptr::read_unaligned(ctx) };
+        if entry_fn == 0 {
             return DispatchResult::passthrough();
         }
-        let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(dispatch_addr) };
-        dispatch(original, int_regs, sse_regs)
+        let entry: SaveRegsEntry = unsafe { std::mem::transmute(entry_fn) };
+        entry(original, int_regs, sse_regs, data as *mut c_void)
     }));
     outcome.unwrap_or(DispatchResult::passthrough())
 }

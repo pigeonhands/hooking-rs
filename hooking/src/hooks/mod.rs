@@ -101,8 +101,8 @@ impl Hook<'static> {
         target: *mut u8,
         dispatch: SavedRegsDispatch,
     ) -> Result<Self> {
-        SAVE_REGISTERS_DISPATCH.store(dispatch as usize, std::sync::atomic::Ordering::Release);
-        unsafe { Self::create(target, save_registers_trampoline as *mut u8) }
+        let hook_writer = HookWriter::from_static();
+        unsafe { hook_writer.create_save_registers(target, dispatch) }
     }
 }
 
@@ -177,13 +177,20 @@ impl HookLayout {
         target: usize,
         target_code: &[u8],
         destination: usize,
+        context: Option<[usize; 2]>,
     ) -> Result<(Vec<u8>, Self)> {
         let slot_len = std::mem::size_of::<usize>();
 
         let trampoline_at = at + slot_len;
         let trampoline = asm::trampoline(trampoline_at, destination, at)?;
 
-        let original_fn_at = trampoline_at + trampoline.len();
+        // An optional per-hook context (entry-fn pointer + data pointer) placed
+        // immediately before `original_fn`, so a dispatch handed `original_fn`'s
+        // address can read it at `original - 16`. Only save-registers hooks use
+        // it; ordinary hooks pass `None` and reserve nothing.
+        let context_len = if context.is_some() { 2 * slot_len } else { 0 };
+
+        let original_fn_at = trampoline_at + trampoline.len() + context_len;
         let patch = asm::patch(target, trampoline_at)?;
         // The target is live code, so the calls it makes are readable.
         let original_fn =
@@ -191,10 +198,14 @@ impl HookLayout {
 
         let mut bytes = original_fn_at.to_ne_bytes().to_vec();
         bytes.extend_from_slice(&trampoline);
+        if let Some([entry_fn, data]) = context {
+            bytes.extend_from_slice(&entry_fn.to_ne_bytes());
+            bytes.extend_from_slice(&data.to_ne_bytes());
+        }
         bytes.extend_from_slice(&original_fn);
 
         let trampoline = slot_len..slot_len + trampoline.len();
-        let original_fn = trampoline.end..bytes.len();
+        let original_fn = trampoline.end + context_len..bytes.len();
         let layout = Self {
             trampoline,
             original_fn,
@@ -242,12 +253,28 @@ impl<'a> HookWriter<'a> {
         target: *mut u8,
         dispatch: SavedRegsDispatch,
     ) -> Result<Hook<'a>> {
-        SAVE_REGISTERS_DISPATCH.store(dispatch as usize, std::sync::atomic::Ordering::Release);
         let target = NonNull::new(target as *mut c_void)
             .ok_or(HookingError::InvalidTarget(target as *const _))?;
+        unsafe {
+            self.install_save_registers(
+                target,
+                [raw_entry as SaveRegsEntry as usize, dispatch as usize],
+            )
+        }
+    }
+
+    /// Installs a save-registers hook on an already-resolved `target`, baking in
+    /// the per-hook `[entry_fn, data]` context the dispatch shim reads at
+    /// `original - 16`. Shared by the raw and closure-based constructors.
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::hooks) unsafe fn install_save_registers(
+        &self,
+        target: NonNull<c_void>,
+        context: [usize; 2],
+    ) -> Result<Hook<'a>> {
         let destination = NonNull::new(save_registers_trampoline as *mut c_void)
             .expect("function pointer is not null");
-        unsafe { self.create_hook(target, destination) }
+        unsafe { self.create_hook_ctx(target, destination, Some(context)) }
     }
 
     /// Like [`HookWriter::create_save_registers`], but resolves the target by
@@ -266,12 +293,12 @@ impl<'a> HookWriter<'a> {
         symbol: &CStr,
         dispatch: SavedRegsDispatch,
     ) -> Result<Hook<'a>> {
-        SAVE_REGISTERS_DISPATCH.store(dispatch as usize, std::sync::atomic::Ordering::Release);
-        let destination = NonNull::new(save_registers_trampoline as *mut c_void)
-            .expect("function pointer is not null");
         unsafe {
-            let symbol_address = sys::find_symbol(module, symbol)?;
-            self.create_hook(symbol_address, destination)
+            let target = sys::find_symbol(module, symbol)?;
+            self.install_save_registers(
+                target,
+                [raw_entry as SaveRegsEntry as usize, dispatch as usize],
+            )
         }
     }
 
@@ -307,7 +334,18 @@ impl<'a> HookWriter<'a> {
         target: NonNull<c_void>,
         destination: NonNull<c_void>,
     ) -> Result<Hook<'a>> {
-        let hook_data = unsafe { self.write_hook_table(target, destination)? };
+        unsafe { self.create_hook_ctx(target, destination, None) }
+    }
+
+    /// Like [`create_hook`](Self::create_hook), with an optional per-hook
+    /// save-registers context (entry-fn + data pointers) baked into the table.
+    unsafe fn create_hook_ctx(
+        &self,
+        target: NonNull<c_void>,
+        destination: NonNull<c_void>,
+        context: Option<[usize; 2]>,
+    ) -> Result<Hook<'a>> {
+        let hook_data = unsafe { self.write_hook_table_ctx(target, destination, context)? };
         Ok(Hook {
             data: hook_data,
             state: PatchState::new(self.patcher),
@@ -326,6 +364,18 @@ impl<'a> HookWriter<'a> {
         target: NonNull<ffi::c_void>,
         destination_fn: NonNull<ffi::c_void>,
     ) -> Result<HookData<'a>> {
+        unsafe { self.write_hook_table_ctx(target, destination_fn, None) }
+    }
+
+    /// Like [`write_hook_table`](Self::write_hook_table), but bakes an optional
+    /// per-hook context (entry-fn + data pointers) in just before the relocated
+    /// original, reachable from a save-registers dispatch at `original - 16`.
+    unsafe fn write_hook_table_ctx(
+        &self,
+        target: NonNull<ffi::c_void>,
+        destination_fn: NonNull<ffi::c_void>,
+        context: Option<[usize; 2]>,
+    ) -> Result<HookData<'a>> {
         let target_address = target.as_ptr() as usize;
         let target_code = unsafe { decodable_code(target) };
         let destination = destination_fn.as_ptr() as usize;
@@ -334,7 +384,7 @@ impl<'a> HookWriter<'a> {
         let mut layout = None;
         let placed_at = self.arena.place(Some(target_address), &mut |at| {
             let (bytes, assembled) =
-                HookLayout::assemble(at, target_address, target_code, destination)?;
+                HookLayout::assemble(at, target_address, target_code, destination, context)?;
             layout = Some(assembled);
             Ok(bytes)
         })?;
