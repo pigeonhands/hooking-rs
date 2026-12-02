@@ -1,5 +1,12 @@
 //! Page protection and the RAII guard that changes it, over the platform
-//! memory primitives in `sys`.
+//! memory primitives in `sys`. Used internally by arenas and patchers.
+//!
+//! ```
+//! use hooking::mem::Protection;
+//! let writable = Protection::ReadWrite; // to copy code in
+//! let runnable = Protection::ReadExecute; // to run it
+//! # let _ = (writable, runnable);
+//! ```
 
 /// Errors from allocating, mapping, querying, or protecting memory.
 pub mod error;

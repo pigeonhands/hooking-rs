@@ -1,4 +1,18 @@
 //! The crate's top-level error type and result alias.
+//!
+//! Every fallible hooking operation returns [`Result`], with [`HookingError`]
+//! as the error.
+//!
+//! ```no_run
+//! use hooking::{Hook, error::HookingError};
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! match unsafe { Hook::create(target as *mut u8, detour as *mut u8) } {
+//!     Ok(_hook) => { /* apply it */ }
+//!     Err(HookingError::InvalidTarget(_)) => eprintln!("target was null"),
+//!     Err(e) => eprintln!("hook failed: {e}"),
+//! }
+//! ```
 
 use std::ffi::c_void;
 

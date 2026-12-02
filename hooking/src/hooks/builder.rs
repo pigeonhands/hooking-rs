@@ -234,6 +234,19 @@ where
 /// `original_function` work directly; converts to a bare [`Hook`] with
 /// `.into()`; and its dispatch can be swapped while the hook is live with
 /// [`set_dispatch`](Self::set_dispatch) / [`set_detour`](Self::set_detour).
+///
+/// ```no_run
+/// use hooking::{Dispatch, DispatchResult, HookBuilder};
+/// # extern "C" fn target(a: u64) -> u64 { a }
+/// let mut hook = unsafe {
+///     HookBuilder::at(target as *mut u8)
+///         .save_registers_fn(|d: Dispatch| DispatchResult::OverrideInt(d.regs.read_int(0) + 1))
+/// }
+/// .unwrap();
+/// unsafe { hook.apply_hook().unwrap() }; // via Deref to Hook
+/// // Swap the detour without re-creating the hook:
+/// unsafe { hook.set_detour(|_| DispatchResult::Passthrough).unwrap() };
+/// ```
 #[cfg(target_arch = "x86_64")]
 pub struct SavedRegisterHook<'a> {
     hook: Hook<'a>,

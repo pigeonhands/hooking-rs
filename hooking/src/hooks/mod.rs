@@ -1,6 +1,14 @@
 //! Function hooking: the [`Hook`] handle, the [`HookWriter`] that builds hooks
 //! into an arena, the [`MiniHook`] variant, and (on x86-64) the save-registers
 //! dispatch API.
+//!
+//! ```no_run
+//! use hooking::Hook;
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let mut hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
 
 mod builder;
 mod hook;

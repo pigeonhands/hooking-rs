@@ -1,6 +1,26 @@
 //! Arenas hold the code generated for hooks: trampolines and relocated
 //! instructions. Placing code in an arena must never change the protection
 //! of code that may already be running.
+//!
+//! Pass an arena to a [`HookWriter`](crate::HookWriter) to control where hook
+//! code lives; the default is [`DualMappedArena`].
+//!
+//! ```no_run
+//! use core::ptr::NonNull;
+//! use hooking::{HookWriter, arena::SealedArena};
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let arena = SealedArena::new();
+//! let writer = HookWriter::new(&arena);
+//! let mut hook = unsafe {
+//!     writer.create_hook(
+//!         NonNull::new(target as *mut _).unwrap(),
+//!         NonNull::new(detour as *mut _).unwrap(),
+//!     )
+//! }
+//! .unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
 
 use std::fmt::Debug;
 use std::ptr::NonNull;

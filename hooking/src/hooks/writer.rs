@@ -90,6 +90,25 @@ impl HookLayout {
 /// [`PatchWriter`]. [`from_static`](Self::from_static) uses the crate's shared
 /// default arena and patcher; [`new`](Self::new) / [`with_patcher`](Self::with_patcher)
 /// pick your own.
+///
+/// ```no_run
+/// use core::ptr::NonNull;
+/// use hooking::{HookWriter, arena::SealedArena};
+///
+/// # extern "C" fn target(a: u64) -> u64 { a }
+/// # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+/// // Build hooks into a chosen arena instead of the shared default one.
+/// let arena = SealedArena::new();
+/// let writer = HookWriter::new(&arena);
+/// let mut hook = unsafe {
+///     writer.create_hook(
+///         NonNull::new(target as *mut _).unwrap(),
+///         NonNull::new(detour as *mut _).unwrap(),
+///     )
+/// }
+/// .unwrap();
+/// unsafe { hook.apply_hook().unwrap() };
+/// ```
 pub struct HookWriter<'a> {
     pub(in crate::hooks) arena: &'a dyn CodeArena,
     pub(in crate::hooks) patcher: &'a dyn PatchWriter,

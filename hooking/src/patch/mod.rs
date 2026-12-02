@@ -1,6 +1,16 @@
 //! Patch writers overwrite live code in the hooked function. They must never
 //! leave the target's pages non-executable, as other threads may be running
 //! code on them.
+//!
+//! Give a [`HookWriter`](crate::HookWriter) a patcher to control how targets
+//! are patched; the default is [`ProtectPatcher`].
+//!
+//! ```no_run
+//! use hooking::{HookWriter, patch::ProtectPatcher};
+//! let patcher = ProtectPatcher::new();
+//! let writer = HookWriter::from_static().with_patcher(&patcher);
+//! # let _ = writer;
+//! ```
 
 use std::fmt::Debug;
 use std::ptr::NonNull;
