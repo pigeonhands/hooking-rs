@@ -1,3 +1,6 @@
+//! Support used by the `#[hook]` and `#[mini_hook]` attribute macros to hold a
+//! hook in a `static` and drive it. Not meant to be used directly.
+
 use crate::error::{HookingError, Result};
 use crate::{Hook, HookKind};
 use std::ffi::{CStr, c_void};
@@ -5,6 +8,8 @@ use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+/// A hook wrapper that is `Send + Sync` so it can live in a `static`, derefing
+/// to the wrapped hook.
 #[derive(Debug)]
 #[repr(transparent)]
 pub struct MacroHook<H = Hook<'static>>(H);
@@ -40,6 +45,7 @@ unsafe impl<H> Send for Initialized<H> {}
 unsafe impl<H> Sync for Initialized<H> {}
 
 impl<H> StaticHook<H> {
+    /// Creates an uninitialized static hook; it is filled in by `init_hook`.
     pub const fn new() -> Self {
         Self(OnceLock::new())
     }
@@ -56,6 +62,7 @@ impl<H> Default for StaticHook<H> {
     }
 }
 
+/// A locked, mutable borrow of the hook inside a [`StaticHook`].
 pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, MacroHook<H>>;
 
 /// Called by `#[hook]` and `#[mini_hook]` when the program starts.
@@ -79,6 +86,8 @@ pub unsafe fn init_hook<H: HookKind>(
     }
 }
 
+/// The address of the original (unhooked) function, or `None` if the hook has
+/// not been initialized yet. Reads without locking.
 pub fn original_function<H>(static_hook: &StaticHook<H>) -> Option<NonNull<c_void>> {
     Some(static_hook.0.get()?.original_function)
 }

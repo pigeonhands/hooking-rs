@@ -33,6 +33,8 @@ unsafe impl Send for AliasPatcher {}
 unsafe impl Sync for AliasPatcher {}
 
 impl AliasPatcher {
+    /// Creates a patcher with no aliased pages yet; pages are aliased lazily
+    /// on first patch.
     pub const fn new() -> Self {
         Self {
             aliases: Mutex::new(Vec::new()),

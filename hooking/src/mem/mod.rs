@@ -1,3 +1,7 @@
+//! Page protection and the RAII guard that changes it, over the platform
+//! memory primitives in `sys`.
+
+/// Errors from allocating, mapping, querying, or protecting memory.
 pub mod error;
 
 use std::ptr::NonNull;
@@ -6,12 +10,18 @@ pub use error::{MemoryError, Result};
 
 use crate::sys;
 
+/// Access rights a range of pages can carry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Protection {
+    /// No access at all.
     NoAccess,
+    /// Readable only.
     Read,
+    /// Readable and writable.
     ReadWrite,
+    /// Readable and executable.
     ReadExecute,
+    /// Readable, writable, and executable.
     ReadWriteExecute,
     /// A platform specific protection value.
     Native(usize),

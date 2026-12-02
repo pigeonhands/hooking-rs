@@ -11,6 +11,7 @@ use crate::sys;
 pub struct ProtectPatcher;
 
 impl ProtectPatcher {
+    /// Creates the patcher; it holds no state.
     pub const fn new() -> Self {
         Self
     }

@@ -14,11 +14,14 @@ mod sealed;
 pub use dual::DualMappedArena;
 pub use sealed::SealedArena;
 
+/// The arena used by hooks that don't pick one explicitly.
 pub type DefaultArena = DualMappedArena;
 
 /// Assembles code to run at the given address.
 pub type Assemble<'a> = dyn FnMut(usize) -> Result<Vec<u8>> + 'a;
 
+/// A place to put the code generated for hooks (trampolines and relocated
+/// instructions) without ever making running code non-executable.
 pub trait CodeArena: Debug + Send + Sync {
     /// Place code in the arena, preferably within rel32 range of `near`, and
     /// return the address it was placed at.

@@ -13,6 +13,7 @@ use crate::sys;
 pub struct SealedArena;
 
 impl SealedArena {
+    /// Creates the arena; it holds no state and allocates per placement.
     pub const fn new() -> Self {
         Self
     }

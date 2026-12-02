@@ -16,11 +16,15 @@ mod protect;
 pub use alias::AliasPatcher;
 pub use protect::ProtectPatcher;
 
+/// The patch writer used by hooks that don't pick one explicitly.
 #[cfg(target_os = "linux")]
 pub type DefaultPatcher = AliasPatcher;
+/// The patch writer used by hooks that don't pick one explicitly.
 #[cfg(not(target_os = "linux"))]
 pub type DefaultPatcher = ProtectPatcher;
 
+/// Overwrites live code in a hooked function without ever making its pages
+/// non-executable.
 pub trait PatchWriter: Debug + Send + Sync {
     /// Write `bytes` over the live code at `target`.
     ///

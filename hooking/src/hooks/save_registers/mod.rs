@@ -1,3 +1,21 @@
+//! Save-registers hooks (x86-64): hook a function *without knowing its
+//! signature*. The trampoline saves the argument registers and calls a dispatch
+//! that reads/writes them through [`SavedRegs`] and returns a [`DispatchResult`]
+//! (pass through, or override the return). Each hook carries its own dispatch.
+//!
+//! ```no_run
+//! use hooking::{DispatchResult, Hook, SavedRegs};
+//!
+//! extern "C" fn dispatch(_: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult {
+//!     let regs = SavedRegs { int_regs, sse_regs };
+//!     DispatchResult::OverrideInt(regs.read_int(0) + 1) // return arg0 + 1
+//! }
+//!
+//! # extern "C" fn target(_: u64) -> u64 { 0 }
+//! let mut hook = unsafe { Hook::create_save_registers(target as *mut u8, dispatch) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
+
 use std::ffi::c_void;
 
 #[cfg(not(windows))]
@@ -76,7 +94,10 @@ pub type SavedRegsDispatch =
 /// let f = regs.read_f64(0);
 /// ```
 pub struct SavedRegs {
+    /// Pointer to the saved integer argument registers, in the order listed on
+    /// [`SavedRegs`].
     pub int_regs: *mut u64,
+    /// Pointer to the saved SSE argument registers, 16 bytes each.
     pub sse_regs: *mut [u8; 16],
 }
 
@@ -215,7 +236,9 @@ extern "C" fn save_registers_dispatch_shim(
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(C)]
 pub struct CallResult {
+    /// The integer return value, from `rax`.
     pub int_val: u64,
+    /// The floating-point return value, from `xmm0`.
     pub float_val: f64,
 }
 

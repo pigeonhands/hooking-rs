@@ -1,4 +1,12 @@
 //! Hooks without a trampoline: the target jumps straight to the destination.
+//!
+//! ```no_run
+//! use hooking::MiniHook;
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let mut hook = unsafe { MiniHook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
 
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
@@ -24,12 +32,16 @@ use crate::sys;
 /// jump and memory when `original_function_ptr` isn't needed.
 #[derive(Debug)]
 pub struct MiniHook<'a> {
+    /// The hook's placed code and patch (see [`MiniHookData`]).
     pub data: MiniHookData<'a>,
     state: PatchState<'a>,
 }
 
+/// The parts of a built [`MiniHook`]: its placed code (borrowed from the arena
+/// for `'a`) and the patch over the target.
 #[derive(Debug)]
 pub struct MiniHookData<'a> {
+    /// Address of the hooked function — where the patch is written.
     pub symbol_address: NonNull<c_void>,
     /// A jump to the destination, placed in the arena near the target when
     /// the destination is out of rel32 range of it. `None` when the target

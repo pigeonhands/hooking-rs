@@ -1,3 +1,5 @@
+#![cfg_attr(docsrs, feature(doc_cfg))]
+#![warn(missing_docs)]
 //! Function hooking (detours) for Linux and Windows on x86-64 and x86.
 //!
 //! Patch the start of a function so calls run your code instead — the original
@@ -19,7 +21,24 @@
 //!   or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
 //!   its own dispatch — no global state.
 //!
+//! # Example — a detour with [`Hook`]
+//!
+//! [`Hook::create`] redirects a function to a same-signature detour; the
+//! original stays reachable through [`Hook::original_function`].
+//!
+//! ```no_run
+//! use hooking::Hook;
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let mut hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() }; // calls to `target` now run `detour`
+//! unsafe { hook.remove_hook().unwrap() };
+//! ```
+//!
 //! # Example — a closure detour, no signature needed
+//!
+//! [`HookBuilder`] is the fluent way to reach every hook kind; here a closure
+//! detour that doesn't need the target's signature.
 //!
 //! ```no_run
 //! # #[cfg(target_arch = "x86_64")] {
@@ -60,6 +79,8 @@ cfg_select! {
         mod macros;
 
         pub use hooking_macros::{hook, mini_hook};
+        /// Implementation details the `#[hook]` / `#[mini_hook]` macros expand
+        /// to. Not a stable API — do not use directly.
         pub mod __macro_support {
             pub use super::macros::*;
             /// Re-exported so crates using the macros don't need `ctor` themselves.

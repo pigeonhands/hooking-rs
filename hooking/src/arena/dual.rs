@@ -50,6 +50,7 @@ unsafe impl Send for DualMappedArena {}
 unsafe impl Sync for DualMappedArena {}
 
 impl DualMappedArena {
+    /// Creates an empty arena; chunks are mapped lazily on first use.
     pub const fn new() -> Self {
         Self {
             chunks: Mutex::new(Vec::new()),

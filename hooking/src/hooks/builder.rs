@@ -1,6 +1,15 @@
 //! The ergonomic hook API: [`HookBuilder`] for configuring a hook fluently, and
 //! the high-level closure-based save-registers hooks ([`SavedRegisterHook`]),
 //! layered over the raw [`SavedRegsDispatch`](super::SavedRegsDispatch) ABI.
+//!
+//! ```no_run
+//! use hooking::HookBuilder;
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! // Pick a target, then a detour kind:
+//! let mut hook = unsafe { HookBuilder::at(target as *mut u8).detour(detour as *mut u8) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
 
 use core::ffi::CStr;
 use std::ffi::c_void;

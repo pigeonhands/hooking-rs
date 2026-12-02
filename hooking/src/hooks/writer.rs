@@ -86,18 +86,24 @@ impl HookLayout {
     }
 }
 
+/// Builds hooks into a [`CodeArena`], patching their targets with a
+/// [`PatchWriter`]. [`from_static`](Self::from_static) uses the crate's shared
+/// default arena and patcher; [`new`](Self::new) / [`with_patcher`](Self::with_patcher)
+/// pick your own.
 pub struct HookWriter<'a> {
     pub(in crate::hooks) arena: &'a dyn CodeArena,
     pub(in crate::hooks) patcher: &'a dyn PatchWriter,
 }
 
 impl HookWriter<'static> {
+    /// A writer over the crate's shared default arena and patcher.
     pub const fn from_static() -> Self {
         Self::new(&DEFAULT_ARENA)
     }
 }
 
 impl<'a> HookWriter<'a> {
+    /// A writer over `arena`, using the default patcher.
     pub const fn new(arena: &'a dyn CodeArena) -> Self {
         Self {
             arena,

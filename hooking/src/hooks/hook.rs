@@ -1,4 +1,12 @@
 //! The [`Hook`] handle and its placed-code metadata ([`HookData`]).
+//!
+//! ```no_run
+//! use hooking::Hook;
+//! # extern "C" fn target(a: u64) -> u64 { a }
+//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let mut hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
 
 use core::ffi;
 use core::ffi::CStr;
@@ -13,8 +21,12 @@ use super::SavedRegsDispatch;
 use super::builder::HookBuilder;
 use super::patch_state::PatchState;
 
+/// A function hook: patches a target so calls run a detour, with the original
+/// still callable. Build one with [`Hook::create`] / [`Hook::by_name`] or
+/// [`HookBuilder`], then [`apply_hook`](Self::apply_hook) it.
 #[derive(Debug)]
 pub struct Hook<'a> {
+    /// The hook's placed code and patch (see [`HookData`]).
     pub data: HookData<'a>,
     state: PatchState<'a>,
 }
