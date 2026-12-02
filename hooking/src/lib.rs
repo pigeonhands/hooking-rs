@@ -1,3 +1,52 @@
+//! Function hooking (detours) for Linux and Windows on x86-64 and x86.
+//!
+//! Patch the start of a function so calls run your code instead — the original
+//! stays callable, because its overwritten instructions are relocated.
+//!
+//! # Ways to hook
+//!
+//! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
+//!   create a hook at startup and generate `enable_hook` / `disable_hook`.
+//! - **[`Hook`]** — [`Hook::create`] (by address) or [`Hook::by_name`] (by
+//!   symbol) build a detour whose signature matches the target.
+//! - **[`HookBuilder`]** — a fluent front-end: pick a target
+//!   ([`at`](HookBuilder::at) / [`by_name`](HookBuilder::by_name)), then a
+//!   detour.
+//! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
+//!   signature*: the trampoline saves the argument registers and calls a
+//!   dispatch that returns a [`DispatchResult`] (pass through, or override the
+//!   return). The detour can be a raw function ([`HookBuilder::save_registers`])
+//!   or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
+//!   its own dispatch — no global state.
+//!
+//! # Example — a closure detour, no signature needed
+//!
+//! ```no_run
+//! # #[cfg(target_arch = "x86_64")] {
+//! use hooking::{Dispatch, DispatchResult, HookBuilder};
+//!
+//! # extern "C" fn target(_: u64) -> u64 { 0 }
+//! let mut hook = unsafe {
+//!     HookBuilder::at(target as *mut u8).save_registers_fn(|d: Dispatch| {
+//!         let first = d.regs.read_int(0); // read argument register 0
+//!         DispatchResult::OverrideInt(first + 1) // return first + 1 instead
+//!     })
+//! }
+//! .unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! # }
+//! ```
+//!
+//! The `examples/` directory covers the rest: the attribute macros, calling the
+//! original, argument rewriting, mini hooks, and custom arenas.
+//!
+//! # Features
+//!
+//! - `macros` (default) — the `#[hook]` / `#[mini_hook]` attribute macros.
+//! - `reflect` — derive `facet::Facet` on [`DispatchResult`] / [`CallResult`]
+//!   so a reflection-based consumer (e.g. a scripting runtime) can register and
+//!   return them.
+
 pub mod arena;
 pub mod asm;
 pub mod error;

@@ -5,13 +5,13 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 use std::ffi::c_void;
 
-use crate::error::{HookingError, Result};
+use crate::error::Result;
 use crate::patch::PatchWriter;
 
 #[cfg(target_arch = "x86_64")]
 use super::SavedRegsDispatch;
+use super::builder::HookBuilder;
 use super::patch_state::PatchState;
-use super::writer::HookWriter;
 
 #[derive(Debug)]
 pub struct Hook<'a> {
@@ -31,8 +31,11 @@ impl Hook<'static> {
         symbol: &CStr,
         destination: *mut u8,
     ) -> Result<Self> {
-        let hook_writer = HookWriter::from_static();
-        unsafe { hook_writer.create_hook_by_name(module, symbol, destination) }
+        let builder = match module {
+            Some(module) => HookBuilder::in_module(module, symbol),
+            None => HookBuilder::by_name(symbol),
+        };
+        unsafe { builder.detour(destination) }
     }
 
     /// Create a hook on `target` using the default arena and patcher.
@@ -42,15 +45,7 @@ impl Hook<'static> {
     /// long as the patch, and `destination` must be a function with the same
     /// signature and calling convention as `target`.
     pub unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        let hook_writer = HookWriter::from_static();
-        unsafe {
-            hook_writer.create_hook(
-                NonNull::new(target as *mut _)
-                    .ok_or(HookingError::InvalidTarget(target as *const _))?,
-                NonNull::new(destination as *mut _)
-                    .ok_or(HookingError::InvalidDestination(destination as *const _))?,
-            )
-        }
+        unsafe { HookBuilder::at(target).detour(destination) }
     }
 
     /// Like [`Hook::create`], but the trampoline saves all argument registers
@@ -91,8 +86,7 @@ impl Hook<'static> {
         target: *mut u8,
         dispatch: SavedRegsDispatch,
     ) -> Result<Self> {
-        let hook_writer = HookWriter::from_static();
-        unsafe { hook_writer.create_save_registers(target, dispatch) }
+        unsafe { HookBuilder::at(target).save_registers(dispatch) }
     }
 }
 

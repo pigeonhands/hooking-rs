@@ -27,7 +27,8 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 - **`original_function_ptr`** (x86_64): a hook can get its original function from registers, with no global state.
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
-- **Save-registers hooks** (x86_64): one dispatch function reads and rewrites any hooked function's arguments, without knowing its signature.
+- **Save-registers hooks** (x86_64): hook a function *without knowing its signature* — the trampoline saves the argument registers and calls your dispatch, which reads/rewrites them and returns a `DispatchResult`. The detour is a raw function or a Rust closure (`HookBuilder::save_registers_fn`), and each hook carries its own dispatch (no global state).
+- **`HookBuilder`**: a fluent front-end — pick a target (`at` / `by_name`), then a detour (`detour`, `save_registers`, or `save_registers_fn`).
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
 ## Quick start
