@@ -10,8 +10,12 @@ repository = "https://github.com/pigeonhands/hooking-rs"
 [features]
 default = ["macros"]
 macros = [ "hooking_macros" ]
+# Derive `facet::Facet` on the public hook types (e.g. `DispatchResult`) so a
+# reflection-based consumer (such as a scripting runtime) can register them.
+reflect = ["dep:facet"]
 
 [dependencies]
+facet = { version = "0.50.0-rc.7", optional = true }
 iced-x86 = { version = "1.21", default-features = false, features = [
     "std",
     "decoder",

@@ -82,12 +82,11 @@ impl Hook<'static> {
     ///     original: usize,
     ///     int_regs: *mut u64,
     ///     sse_regs: *mut [u8; 16],
-    ///     result: *mut DispatchResult,
-    /// ) {
+    /// ) -> DispatchResult {
     ///     let regs = SavedRegs { int_regs, sse_regs };
     ///     // Inspect regs.read_int(0) for the first integer argument, etc.
-    ///     // Write a Passthrough result to call the original:
-    ///     unsafe { *result = DispatchResult::passthrough() };
+    ///     // Return Passthrough to call the original:
+    ///     DispatchResult::passthrough()
     /// }
     ///
     /// # let target: *mut u8 = std::ptr::null_mut();
@@ -249,6 +248,31 @@ impl<'a> HookWriter<'a> {
         let destination = NonNull::new(save_registers_trampoline as *mut c_void)
             .expect("function pointer is not null");
         unsafe { self.create_hook(target, destination) }
+    }
+
+    /// Like [`HookWriter::create_save_registers`], but resolves the target by
+    /// symbol name (optionally within `module`) the way
+    /// [`create_hook_by_name`](Self::create_hook_by_name) does, instead of
+    /// taking its address. Lets a signature-agnostic hook be placed on an
+    /// exported function without the caller first resolving the symbol.
+    ///
+    /// # Safety
+    /// `symbol` must name a function, and `dispatch` must be prepared to
+    /// handle that function's calling convention.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn create_save_registers_by_name(
+        &self,
+        module: Option<&CStr>,
+        symbol: &CStr,
+        dispatch: SavedRegsDispatch,
+    ) -> Result<Hook<'a>> {
+        SAVE_REGISTERS_DISPATCH.store(dispatch as usize, std::sync::atomic::Ordering::Release);
+        let destination = NonNull::new(save_registers_trampoline as *mut c_void)
+            .expect("function pointer is not null");
+        unsafe {
+            let symbol_address = sys::find_symbol(module, symbol)?;
+            self.create_hook(symbol_address, destination)
+        }
     }
 
     /// Like [`Hook::by_name`], but uses this writer's arena and patcher.

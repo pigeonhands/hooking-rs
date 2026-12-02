@@ -33,14 +33,13 @@ extern "C" fn dispatch(
     original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-) {
+) -> DispatchResult {
     let regs = SavedRegs { int_regs, sse_regs };
     let x = regs.read_int(0);
     let factor = regs.read_f64(FACTOR_SSE);
     println!("  dispatch: scale({x}, {factor})");
 
-    let outcome = match x {
+    match x {
         // Return a value of our own, without calling the original.
         0 => {
             println!("  returning -1 instead");
@@ -58,8 +57,7 @@ extern "C" fn dispatch(
             println!("  the original returned {}, adding 0.5", returned.float_val);
             DispatchResult::override_float(returned.float_val + 0.5)
         }
-    };
-    unsafe { *result = outcome };
+    }
 }
 
 fn main() {

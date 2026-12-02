@@ -24,13 +24,12 @@ extern "C" fn test_dispatch(
     _original: usize,
     _int_regs: *mut u64,
     _sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-) {
+) -> DispatchResult {
     let val = OVERRIDE_VALUE.load(Ordering::Relaxed);
     if val == u64::MAX {
-        unsafe { *result = DispatchResult::passthrough() };
+        DispatchResult::passthrough()
     } else {
-        unsafe { *result = DispatchResult::override_int(val) };
+        DispatchResult::override_int(val)
     }
 }
 
@@ -258,10 +257,9 @@ extern "C" fn call_original_dispatch(
     original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-) {
+) -> DispatchResult {
     let returned = unsafe { hooking::call_with_saved_regs(original, int_regs, sse_regs) };
-    unsafe { *result = DispatchResult::override_int(returned.int_val + 1000) };
+    DispatchResult::override_int(returned.int_val + 1000)
 }
 
 #[test]
@@ -307,8 +305,7 @@ extern "C" fn mixed_dispatch(
     _original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-) {
+) -> DispatchResult {
     let regs = hooking::SavedRegs { int_regs, sse_regs };
     let c = regs.read_int(mixed_slots::C_INT);
     SEEN[0].store(regs.read_int(mixed_slots::A_INT), Ordering::Relaxed);
@@ -318,7 +315,7 @@ extern "C" fn mixed_dispatch(
     );
     SEEN[2].store(c, Ordering::Relaxed);
     regs.write_int(mixed_slots::C_INT, c * 10);
-    unsafe { *result = DispatchResult::passthrough() };
+    DispatchResult::passthrough()
 }
 
 #[test]

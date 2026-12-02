@@ -27,14 +27,11 @@ pub(super) static SAVE_REGISTERS_DISPATCH: AtomicUsize = AtomicUsize::new(0);
 ///   registers, readable and writable (see [`SavedRegs`] for the order)
 /// - `sse_regs`: pointer to [`SSE_ARG_REGS`] saved SSE argument registers,
 ///   each 16 bytes, readable and writable
-/// - `result`: pointer to a [`DispatchResult`] the function must write
-///   before returning
-pub type SavedRegsDispatch = extern "C" fn(
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-);
+///
+/// The function **returns** a [`DispatchResult`] telling the trampoline what to
+/// do next (passthrough / override).
+pub type SavedRegsDispatch =
+    extern "C" fn(original: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult;
 
 /// Pointers to the integer and SSE argument registers saved on the
 /// trampoline's stack. Valid only during a dispatch call.
@@ -130,10 +127,20 @@ impl SavedRegs {
     }
 }
 
-/// What the dispatch function tells the trampoline to do after it
-/// returns.
-#[derive(Debug, Clone, Copy)]
-pub enum HookAction {
+/// What the dispatch function tells the trampoline to do after it returns.
+///
+/// Returned **by value** from a [`SavedRegsDispatch`]. The layout is fixed
+/// (`#[repr(C, u64)]`): a `u64` discriminant (0 = passthrough, 1 = override int,
+/// 2 = override float) followed by the payload, so the System V trampoline reads
+/// the discriminant from `rax` and the payload from `rdx`. On Win64 the 16-byte
+/// value comes back through the hidden return pointer the trampoline provides.
+///
+/// Under the `reflect` feature it derives [`facet::Facet`] so a consumer (e.g. a
+/// scripting runtime) can register it as a native enum and return it directly.
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[repr(C, u64)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DispatchResult {
     /// Restore all saved registers and tail-call the original function.
     Passthrough,
     /// Return immediately with this value in `rax`.
@@ -142,56 +149,20 @@ pub enum HookAction {
     OverrideFloat(f64),
 }
 
-/// The result the dispatch function writes to the trampoline's stack.
-/// The trampoline reads `action` to decide what to do next.
-///
-/// Use [`DispatchResult::passthrough`], [`DispatchResult::override_int`],
-/// or [`DispatchResult::override_float`] to construct.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct DispatchResult {
-    /// 0 = passthrough, 1 = override int (rax), 2 = override float (xmm0).
-    action: u64,
-    int_val: u64,
-    float_val: f64,
-}
-
 impl DispatchResult {
     /// Restore registers and call the original.
-    pub fn passthrough() -> Self {
-        Self {
-            action: 0,
-            int_val: 0,
-            float_val: 0.0,
-        }
+    pub const fn passthrough() -> Self {
+        Self::Passthrough
     }
 
     /// Return immediately with `val` in `rax`.
-    pub fn override_int(val: u64) -> Self {
-        Self {
-            action: 1,
-            int_val: val,
-            float_val: 0.0,
-        }
+    pub const fn override_int(val: u64) -> Self {
+        Self::OverrideInt(val)
     }
 
     /// Return immediately with `val` in `xmm0`.
-    pub fn override_float(val: f64) -> Self {
-        Self {
-            action: 2,
-            int_val: 0,
-            float_val: val,
-        }
-    }
-}
-
-impl From<HookAction> for DispatchResult {
-    fn from(action: HookAction) -> Self {
-        match action {
-            HookAction::Passthrough => Self::passthrough(),
-            HookAction::OverrideInt(v) => Self::override_int(v),
-            HookAction::OverrideFloat(v) => Self::override_float(v),
-        }
+    pub const fn override_float(val: f64) -> Self {
+        Self::OverrideFloat(val)
     }
 }
 
@@ -203,25 +174,26 @@ extern "C" fn save_registers_dispatch_shim(
     original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-) {
+) -> DispatchResult {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let dispatch_addr = SAVE_REGISTERS_DISPATCH.load(std::sync::atomic::Ordering::Acquire);
         if dispatch_addr == 0 {
-            unsafe { *result = DispatchResult::passthrough() };
-            return;
+            return DispatchResult::passthrough();
         }
         let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(dispatch_addr) };
-        dispatch(original, int_regs, sse_regs, result);
+        dispatch(original, int_regs, sse_regs)
     }));
-    if outcome.is_err() {
-        unsafe { *result = DispatchResult::passthrough() };
-    }
+    outcome.unwrap_or(DispatchResult::passthrough())
 }
 
 /// The return value of [`call_with_saved_regs`]: both possible return
 /// slots so the caller can pick the right one based on the method's
 /// return type.
+///
+/// Reflected with facet under the `reflect` feature (like [`DispatchResult`]),
+/// so a scripting consumer can read it as a native struct after calling the
+/// original from a hook.
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(C)]
 pub struct CallResult {
     pub int_val: u64,

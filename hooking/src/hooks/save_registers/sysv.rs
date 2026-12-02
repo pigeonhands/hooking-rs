@@ -47,28 +47,24 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "movdqu [rsp+0x60], xmm6",
         "movdqu [rsp+0x70], xmm7",
 
-        // Allocate DispatchResult (24 bytes, rounded to 32 for alignment).
-        "sub rsp, 32",
+        // Call dispatch(original, int_regs, sse_regs) -> DispatchResult.
+        // DispatchResult is a 16-byte #[repr(C, u64)] enum, so System V returns
+        // it in rax:rdx (rax = discriminant, rdx = payload) — no stack result.
+        "mov rdi, rbx",         // original stub address
+        "lea rsi, [rsp + 128]", // int_regs: past the saved SSE block
+        "mov rdx, rsp",         // sse_regs: bottom of stack
 
-        // Call dispatch(original, &int_regs, &sse_regs, &result).
-        "mov rdi, rbx",              // original stub address
-        "lea rsi, [rsp + 32 + 128]", // int_regs: past result + sse
-        "lea rdx, [rsp + 32]",       // sse_regs: past result
-        "mov rcx, rsp",              // result: bottom of stack
-
-        // Stack: ret(8) + rbx(8) + rbp(8) + ints(48) + sse(128) + result(32) = 232
-        // 232 % 16 = 8, so subtract 8 to align for the call.
+        // Stack: ret(8) + rbx(8) + rbp(8) + ints(48) + sse(128) = 200
+        // 200 % 16 = 8, so subtract 8 to align for the call.
         "sub rsp, 8",
         "call {dispatch}",
         "add rsp, 8",
 
-        // Read result.action
-        "mov rax, [rsp]",
+        // rax = discriminant (0 = passthrough, 1 = int, 2 = float), rdx = payload.
         "test rax, rax",
         "jnz 2f",
 
         // action=0: Passthrough — restore all regs and tail-call original.
-        "add rsp, 32",
         "movdqu xmm0, [rsp+0x00]",
         "movdqu xmm1, [rsp+0x10]",
         "movdqu xmm2, [rsp+0x20]",
@@ -91,15 +87,15 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "jmp rax",
 
         "2:",
-        // action=1 or 2: override return value.
+        // action=1 or 2: override return value (payload in rdx).
         "cmp rax, 2",
         "je 3f",
-        // action=1: int override — load int_val into rax.
-        "mov rax, [rsp + 8]",
+        // action=1: int override — payload into rax.
+        "mov rax, rdx",
         "jmp 4f",
         "3:",
-        // action=2: float override — load float_val into xmm0.
-        "movsd xmm0, [rsp + 16]",
+        // action=2: float override — payload bits into xmm0.
+        "movq xmm0, rdx",
         "xor eax, eax",
         "4:",
         // Clean up frame and return with the override.
