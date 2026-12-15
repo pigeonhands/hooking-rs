@@ -15,10 +15,13 @@ use super::HookWriter;
 use super::builder::HookBuilder;
 use super::writer::decodable_code;
 use crate::asm;
+use crate::asm::AssemblyError;
 use crate::error::{HookingError, Result};
 use crate::patch::Patch;
+use stubbing::arch::HostArch;
 use stubbing::module::Module;
 use stubbing::os::in_near_range;
+use stubbing::stub::Stub;
 
 /// A [`Hook`](super::Hook) without a trampoline: the target jumps straight
 /// to the destination.
@@ -152,36 +155,31 @@ impl<'a> HookWriter<'a> {
         let destination = destination.as_ptr() as usize;
         let near = in_near_range(target_address, destination);
 
-        // Placed in the arena: a thunk jumping on to the destination when it
-        // is too far for the patch to reach, then the relocated original.
-        // `place` may assemble more than once; the last layout is the one
-        // placed.
-        let mut layout = None;
-        let placed_at =
-            stubbing::arena::place::<HookingError, _>(self.arena, Some(target_address), |at| {
-                let thunk = if near {
-                    Vec::new()
-                } else {
-                    asm::patch(at, destination)?
-                };
-                let patch = asm::patch(target_address, if near { destination } else { at })?;
-                let original_at = at + thunk.len();
-                let original = unsafe {
-                    asm::relocate(target_code, target_address, original_at, patch.len())?
-                };
+        // [thunk jumping on to the destination, when the patch can't reach
+        // it] | relocated original
+        let mut stub = Stub::<HostArch, HookingError>::new().near(target_address as u64);
+        let thunk = (!near).then(|| stub.code_part());
+        let original = stub.code_part();
+        if let Some(thunk) = thunk {
+            // A jump laid out like the patch: never padded, and the thunk
+            // starts the stub.
+            stub.define(thunk, move |a, l| {
+                let jump = asm::patch(l.base() as usize, destination)?;
+                a.db(&jump).map_err(AssemblyError::from)?;
+                Ok(())
+            });
+        }
+        stub.define(original, move |a, l| {
+            let at = l.base() as usize;
+            let patch_len = asm::patch(target_address, if near { destination } else { at })?.len();
+            unsafe { asm::relocate(a, target_code, target_address, at, patch_len)? };
+            Ok(())
+        });
 
-                let mut bytes = thunk;
-                let thunk_len = bytes.len();
-                bytes.extend_from_slice(&original);
-                layout = Some((thunk_len, bytes.len(), patch));
-                Ok(bytes)
-            })?;
-        let (thunk_len, len, patch_data) = layout.expect("place assembles the code it places");
-
-        let placed = |start: usize, end: usize| unsafe {
-            std::slice::from_raw_parts(placed_at.as_ptr().add(start), end - start)
-        };
-        let thunk_data = (!near).then(|| placed(0, thunk_len));
+        let placed = stub.place(self.arena)?;
+        let jump_to = thunk.map_or(destination, |thunk| placed.addr(thunk));
+        let patch_data = asm::patch(target_address, jump_to)?;
+        let thunk_data = thunk.map(|thunk| placed.bytes(thunk));
         let original_instructions = target_code[..patch_data.len()].to_vec();
 
         let patch = Patch::with_original(
@@ -194,7 +192,7 @@ impl<'a> HookWriter<'a> {
             data: MiniHookData {
                 symbol_address: target,
                 thunk_data,
-                original_fn_call_stub_data: placed(thunk_len, len),
+                original_fn_call_stub_data: placed.bytes(original),
                 patch_data,
                 original_instructions,
             },

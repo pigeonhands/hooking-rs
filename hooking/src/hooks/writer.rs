@@ -1,11 +1,10 @@
-//! Writing hook tables into the arena: [`HookWriter`], the [`HookLayout`] of a
-//! placed hook, and the low-level `create_hook` / `write_hook_table` machinery.
+//! Writing hook tables into the arena: [`HookWriter`] and the low-level
+//! `create_hook` / `write_hook_table` machinery.
 
 use core::ffi;
 use core::ffi::CStr;
 use core::ptr::NonNull;
 use std::ffi::c_void;
-use std::ops::Range;
 
 use crate::arena::{CodeArena, DefaultArena};
 use crate::asm;
@@ -13,6 +12,7 @@ use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
 use stubbing::module::Module;
+use stubbing::stub::{Ptr, Stub};
 use stubbing::x86::relocate::code_window;
 
 use super::hook::{Hook, HookData};
@@ -23,67 +23,6 @@ use super::save_registers::{
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
-
-/// Where each part of a hook's code is, as offsets into the code placed in
-/// the arena:
-///
-/// | Bytes | Contents |
-/// | --- | --- |
-/// | pointer size | Address of `original_fn`, read by the trampoline on x86_64 |
-/// | `trampoline` | Passes that address to the hook, then jumps to the hook |
-/// | `original_fn` | The instructions overwritten by the patch, then a jump back |
-struct HookLayout {
-    trampoline: Range<usize>,
-    original_fn: Range<usize>,
-    /// The jump to the trampoline, written over the target.
-    patch: Vec<u8>,
-}
-
-impl HookLayout {
-    /// Assemble a hook's code to run at `at`. `target_code` is the start of
-    /// the target function, which runs at `target`.
-    fn assemble(
-        at: usize,
-        target: usize,
-        target_code: &[u8],
-        destination: usize,
-        context: Option<[usize; 2]>,
-    ) -> Result<(Vec<u8>, Self)> {
-        let slot_len = std::mem::size_of::<usize>();
-
-        let trampoline_at = at + slot_len;
-        let trampoline = asm::trampoline(trampoline_at, destination, at)?;
-
-        // An optional per-hook context (entry-fn pointer + data pointer) placed
-        // immediately before `original_fn`, so a dispatch handed `original_fn`'s
-        // address can read it at `original - 16`. Only save-registers hooks use
-        // it; ordinary hooks pass `None` and reserve nothing.
-        let context_len = if context.is_some() { 2 * slot_len } else { 0 };
-
-        let original_fn_at = trampoline_at + trampoline.len() + context_len;
-        let patch = asm::patch(target, trampoline_at)?;
-        // The target is live code, so the calls it makes are readable.
-        let original_fn =
-            unsafe { asm::relocate(target_code, target, original_fn_at, patch.len())? };
-
-        let mut bytes = original_fn_at.to_ne_bytes().to_vec();
-        bytes.extend_from_slice(&trampoline);
-        if let Some([entry_fn, data]) = context {
-            bytes.extend_from_slice(&entry_fn.to_ne_bytes());
-            bytes.extend_from_slice(&data.to_ne_bytes());
-        }
-        bytes.extend_from_slice(&original_fn);
-
-        let trampoline = slot_len..slot_len + trampoline.len();
-        let original_fn = trampoline.end + context_len..bytes.len();
-        let layout = Self {
-            trampoline,
-            original_fn,
-            patch,
-        };
-        Ok((bytes, layout))
-    }
-}
 
 /// Builds hooks into a [`CodeArena`], patching their targets with a
 /// [`PatchWriter`]. [`from_static`](Self::from_static) uses the crate's shared
@@ -272,27 +211,39 @@ impl<'a> HookWriter<'a> {
         let target_code = unsafe { decodable_code(target) };
         let destination = destination_fn.as_ptr() as usize;
 
-        // `place` may assemble more than once; the last layout is the one placed.
-        let mut layout = None;
-        let placed_at =
-            stubbing::arena::place::<HookingError, _>(self.arena, Some(target_address), |at| {
-                let (bytes, assembled) =
-                    HookLayout::assemble(at, target_address, target_code, destination, context)?;
-                layout = Some(assembled);
-                Ok(bytes)
-            })?;
-        let layout = layout.expect("place assembles the code it places");
+        // trampoline | [context: entry, data] | original | address of original
+        //
+        // A save-registers dispatch reads the context just before the
+        // relocated original (`original - 16`), and the trampoline reads the
+        // original's address from the last slot.
+        let mut stub = Stub::<HostArch, HookingError>::new().near(target_address as u64);
+        let trampoline = stub.code_part();
+        if let Some([entry_fn, data]) = context {
+            stub.data(Ptr(entry_fn as u64));
+            stub.data(Ptr(data as u64));
+        }
+        let original = stub.code_part();
+        let original_slot = stub.pointer_to(original);
 
-        let placed = |range: Range<usize>| unsafe {
-            std::slice::from_raw_parts(placed_at.as_ptr().add(range.start), range.len())
-        };
+        stub.define(trampoline, move |a, l| {
+            Ok(asm::trampoline(a, || l.mem(original_slot), destination)?)
+        });
+        stub.define(original, move |a, l| {
+            // The trampoline starts the stub, so that is where the patch jumps.
+            let at = l.base() as usize;
+            let patch_len = asm::patch(target_address, at)?.len();
+            unsafe { asm::relocate(a, target_code, target_address, at, patch_len)? };
+            Ok(())
+        });
 
+        let placed = stub.place(self.arena)?;
+        let patch_data = asm::patch(target_address, placed.addr(trampoline))?;
         Ok(HookData {
             symbol_address: target,
-            trampoline_data: placed(layout.trampoline),
-            original_fn_call_stub_data: placed(layout.original_fn),
-            original_instructions: target_code[..layout.patch.len()].to_vec(),
-            patch_data: layout.patch,
+            trampoline_data: placed.bytes(trampoline),
+            original_fn_call_stub_data: placed.bytes(original),
+            original_instructions: target_code[..patch_data.len()].to_vec(),
+            patch_data,
         })
     }
 }
