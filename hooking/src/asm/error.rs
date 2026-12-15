@@ -8,7 +8,7 @@ pub type Result<T> = std::result::Result<T, AssemblyError>;
 pub enum AssemblyError {
     /// The underlying encoder or decoder failed.
     #[error("Error during assembly/dissasembly")]
-    AssemblyError(#[from] iced_x86::IcedError),
+    AssemblyError(#[from] stubbing::x86::iced::IcedError),
 
     /// Fewer bytes than needed could be decoded into whole instructions while
     /// relocating the code a hook overwrites.
@@ -18,5 +18,5 @@ pub enum AssemblyError {
     /// An instruction was hit that this crate doesn't know how to relocate to
     /// a new address.
     #[error("Relocating instruction {0:?} is not supported")]
-    UnsupportedRelocation(iced_x86::Code),
+    UnsupportedRelocation(stubbing::x86::iced::Code),
 }

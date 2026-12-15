@@ -11,7 +11,8 @@ use crate::arena::{CodeArena, DefaultArena};
 use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
-use crate::sys;
+use stubbing::module::Module;
+use stubbing::os::{self, Host, Os};
 
 use super::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
@@ -190,7 +191,7 @@ impl<'a> HookWriter<'a> {
         dispatch: SavedRegsDispatch,
     ) -> Result<Hook<'a>> {
         unsafe {
-            let target = sys::find_symbol(module, symbol)?;
+            let target = Module::find_symbol(module, symbol)?;
             self.install_save_registers(
                 target,
                 [raw_entry as SaveRegsEntry as usize, dispatch as usize],
@@ -214,7 +215,7 @@ impl<'a> HookWriter<'a> {
         })?;
 
         unsafe {
-            let symbol_address = sys::find_symbol(module, symbol)?;
+            let symbol_address = Module::find_symbol(module, symbol)?;
             self.create_hook(symbol_address, destination)
         }
     }
@@ -275,12 +276,13 @@ impl<'a> HookWriter<'a> {
 
         // `place` may assemble more than once; the last layout is the one placed.
         let mut layout = None;
-        let placed_at = self.arena.place(Some(target_address), &mut |at| {
-            let (bytes, assembled) =
-                HookLayout::assemble(at, target_address, target_code, destination, context)?;
-            layout = Some(assembled);
-            Ok(bytes)
-        })?;
+        let placed_at =
+            stubbing::arena::place::<HookingError, _>(self.arena, Some(target_address), |at| {
+                let (bytes, assembled) =
+                    HookLayout::assemble(at, target_address, target_code, destination, context)?;
+                layout = Some(assembled);
+                Ok(bytes)
+            })?;
         let layout = layout.expect("place assembles the code it places");
 
         let placed = |range: Range<usize>| unsafe {
@@ -304,7 +306,7 @@ impl<'a> HookWriter<'a> {
 /// patch could overwrite, so it never touches a page the patch wouldn't.
 pub(in crate::hooks) unsafe fn decodable_code<'a>(target: NonNull<c_void>) -> &'a [u8] {
     let start = target.as_ptr() as usize;
-    let page_end = sys::align_up(start + asm::MAX_PATCH_LEN, sys::page_size());
+    let page_end = os::align_up(start + asm::MAX_PATCH_LEN, Host::page_size());
     let len = (asm::MAX_PATCH_LEN + MAX_INSTRUCTION_LEN).min(page_end - start);
     unsafe { std::slice::from_raw_parts(target.as_ptr().cast(), len) }
 }

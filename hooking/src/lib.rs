@@ -66,13 +66,16 @@
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
 //!   return them.
 
-pub mod arena;
 pub mod asm;
 pub mod error;
 pub mod hooks;
-pub mod mem;
-pub mod patch;
-mod sys;
+
+/// Where hook code lives: the code arenas, from [`stubbing`].
+pub use stubbing::arena;
+/// Page protection, from [`stubbing`].
+pub use stubbing::mem;
+/// How hooked functions are patched: the patch writers, from [`stubbing`].
+pub use stubbing::patch;
 
 cfg_select! {
     feature = "macros" => {

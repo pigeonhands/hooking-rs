@@ -48,4 +48,19 @@ pub enum HookingError {
     /// currently hooked.
     #[error("Tried to enable hook that is not hooked.")]
     NotHooked,
+
+    /// Placing or assembling code with [`stubbing`] failed in a way that is
+    /// neither a memory nor an assembly error.
+    #[error("Stub error")]
+    Stub(stubbing::Error),
+}
+
+impl From<stubbing::Error> for HookingError {
+    fn from(err: stubbing::Error) -> Self {
+        match err {
+            stubbing::Error::Memory(err) => Self::MemoryError(err),
+            stubbing::Error::X86(err) => Self::AssemblyError(err.into()),
+            err => Self::Stub(err),
+        }
+    }
 }

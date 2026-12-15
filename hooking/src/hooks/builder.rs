@@ -15,7 +15,7 @@ use core::ffi::CStr;
 use std::ffi::c_void;
 
 use crate::error::{HookingError, Result};
-use crate::sys;
+use stubbing::module::Module;
 
 use super::hook::Hook;
 use super::writer::HookWriter;
@@ -45,7 +45,9 @@ impl Target<'_> {
         match self {
             Target::Address(addr) => std::ptr::NonNull::new(*addr as *mut c_void)
                 .ok_or(HookingError::InvalidTarget(*addr as *const _)),
-            Target::Symbol { module, symbol } => Ok(unsafe { sys::find_symbol(*module, symbol)? }),
+            Target::Symbol { module, symbol } => {
+                Ok(unsafe { Module::find_symbol(*module, symbol)? })
+            }
         }
     }
 }
@@ -283,7 +285,7 @@ impl<'a> SavedRegisterHook<'a> {
         let mut bytes = [0u8; 16];
         bytes[..8].copy_from_slice(&context[0].to_ne_bytes());
         bytes[8..].copy_from_slice(&context[1].to_ne_bytes());
-        unsafe { self.arena.write_at(self.context_at, &bytes) }
+        Ok(unsafe { self.arena.write_at(self.context_at, &bytes) }?)
     }
 
     fn free_detour(&mut self) {

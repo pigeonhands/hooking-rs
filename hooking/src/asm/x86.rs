@@ -1,18 +1,19 @@
-use iced_x86::{
+use stubbing::x86::asm::*;
+use stubbing::x86::iced::{
     BlockEncoder, BlockEncoderOptions, Code, Decoder, DecoderError, DecoderOptions, Instruction,
-    InstructionBlock, InstructionInfoFactory, MemoryOperand, Register, code_asm::*,
+    InstructionBlock, InstructionInfoFactory, MemoryOperand, Register,
 };
 
 use super::*;
-use crate::sys;
+use stubbing::os::in_near_range;
 
 pub use arch::MAX_PATCH_LEN;
 use arch::*;
 
 #[cfg(target_arch = "x86_64")]
 mod arch {
-    use iced_x86::code_asm::CodeAssembler;
-    use iced_x86::{Code, Instruction, MemoryOperand, Register};
+    use stubbing::x86::asm::CodeAssembler;
+    use stubbing::x86::iced::{Code, Instruction, MemoryOperand, Register};
 
     use super::Result;
     use crate::ORIGINAL_FN_CHECKSUM_MAGIC;
@@ -49,8 +50,8 @@ mod arch {
 
 #[cfg(target_arch = "x86")]
 mod arch {
-    use iced_x86::code_asm::CodeAssembler;
-    use iced_x86::{Code, Decoder, DecoderOptions, Instruction, Register};
+    use stubbing::x86::asm::CodeAssembler;
+    use stubbing::x86::iced::{Code, Decoder, DecoderOptions, Instruction, Register};
 
     use super::Result;
 
@@ -160,7 +161,7 @@ fn encode(ip: usize, instructions: &[Instruction]) -> Result<Vec<u8>> {
 /// short as possible, as every byte of it overwrites the target.
 pub fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
     let mut a = CodeAssembler::new(BITNESS)?;
-    if sys::in_rel32_range(ip, trampoline) {
+    if in_near_range(ip, trampoline) {
         a.jmp(trampoline as u64)?;
     } else {
         // x86_64 only: jmp [rip+0], with the destination straight after it.
@@ -210,7 +211,7 @@ pub unsafe fn relocate(code: &[u8], from: usize, to: usize, min_len: usize) -> R
         }
 
         let is_far_memory_operand = instr.is_ip_rel_memory_operand()
-            && !sys::in_rel32_range(to, instr.ip_rel_memory_address() as usize);
+            && !in_near_range(to, instr.ip_rel_memory_address() as usize);
         if is_far_memory_operand {
             relocate_far_memory_operand(&mut a, &mut info, instr)?;
         } else {
@@ -350,7 +351,7 @@ fn with_scratch_register(
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
-    use iced_x86::Formatter;
+    use stubbing::x86::iced::Formatter;
 
     const FROM: usize = 0x7000_0000_0000;
     const NEAR: usize = FROM + 0x1000;
@@ -376,7 +377,7 @@ mod tests {
     }
 
     fn disassemble(bytes: &[u8], ip: usize) -> Vec<String> {
-        let mut formatter = iced_x86::IntelFormatter::new();
+        let mut formatter = stubbing::x86::iced::IntelFormatter::new();
         decode(bytes, ip)
             .iter()
             .map(|instr| {

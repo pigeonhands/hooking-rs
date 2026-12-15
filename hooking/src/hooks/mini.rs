@@ -17,7 +17,8 @@ use super::patch_state::PatchState;
 use super::writer::decodable_code;
 use crate::asm;
 use crate::error::{HookingError, Result};
-use crate::sys;
+use stubbing::module::Module;
+use stubbing::os::in_near_range;
 
 /// A [`Hook`](super::Hook) without a trampoline: the target jumps straight
 /// to the destination.
@@ -138,7 +139,7 @@ impl<'a> HookWriter<'a> {
         })?;
 
         unsafe {
-            let symbol_address = sys::find_symbol(module, symbol)?;
+            let symbol_address = Module::find_symbol(module, symbol)?;
             self.create_mini_hook(symbol_address, destination)
         }
     }
@@ -155,30 +156,32 @@ impl<'a> HookWriter<'a> {
         let target_address = target.as_ptr() as usize;
         let target_code = unsafe { decodable_code(target) };
         let destination = destination.as_ptr() as usize;
-        let near = sys::in_rel32_range(target_address, destination);
+        let near = in_near_range(target_address, destination);
 
         // Placed in the arena: a thunk jumping on to the destination when it
         // is too far for the patch to reach, then the relocated original.
         // `place` may assemble more than once; the last layout is the one
         // placed.
         let mut layout = None;
-        let placed_at = self.arena.place(Some(target_address), &mut |at| {
-            let thunk = if near {
-                Vec::new()
-            } else {
-                asm::patch(at, destination)?
-            };
-            let patch = asm::patch(target_address, if near { destination } else { at })?;
-            let original_at = at + thunk.len();
-            let original =
-                unsafe { asm::relocate(target_code, target_address, original_at, patch.len())? };
+        let placed_at =
+            stubbing::arena::place::<HookingError, _>(self.arena, Some(target_address), |at| {
+                let thunk = if near {
+                    Vec::new()
+                } else {
+                    asm::patch(at, destination)?
+                };
+                let patch = asm::patch(target_address, if near { destination } else { at })?;
+                let original_at = at + thunk.len();
+                let original = unsafe {
+                    asm::relocate(target_code, target_address, original_at, patch.len())?
+                };
 
-            let mut bytes = thunk;
-            let thunk_len = bytes.len();
-            bytes.extend_from_slice(&original);
-            layout = Some((thunk_len, bytes.len(), patch));
-            Ok(bytes)
-        })?;
+                let mut bytes = thunk;
+                let thunk_len = bytes.len();
+                bytes.extend_from_slice(&original);
+                layout = Some((thunk_len, bytes.len(), patch));
+                Ok(bytes)
+            })?;
         let (thunk_len, len, patch_data) = layout.expect("place assembles the code it places");
 
         let placed = |start: usize, end: usize| unsafe {
