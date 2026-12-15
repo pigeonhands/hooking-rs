@@ -60,6 +60,7 @@ impl From<stubbing::Error> for HookingError {
         match err {
             stubbing::Error::Memory(err) => Self::MemoryError(err),
             stubbing::Error::X86(err) => Self::AssemblyError(err.into()),
+            stubbing::Error::Relocate(err) => Self::AssemblyError(err.into()),
             err => Self::Stub(err),
         }
     }

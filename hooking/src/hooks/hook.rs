@@ -19,7 +19,7 @@ use crate::patch::PatchWriter;
 #[cfg(target_arch = "x86_64")]
 use super::SavedRegsDispatch;
 use super::builder::HookBuilder;
-use super::patch_state::PatchState;
+use crate::patch::Patch;
 
 /// A function hook: patches a target so calls run a detour, with the original
 /// still callable. Build one with [`Hook::create`] / [`Hook::by_name`] or
@@ -28,7 +28,7 @@ use super::patch_state::PatchState;
 pub struct Hook<'a> {
     /// The hook's placed code and patch (see [`HookData`]).
     pub data: HookData<'a>,
-    state: PatchState<'a>,
+    patch: Patch<'a>,
 }
 
 impl Hook<'static> {
@@ -115,10 +115,13 @@ impl<'a> Hook<'a> {
     /// which writes the hook into the arena without patching — and want a
     /// [`Hook`] to manage applying it.
     pub fn new(data: HookData<'a>, patcher: &'a dyn PatchWriter) -> Self {
-        Self {
-            data,
-            state: PatchState::new(patcher),
-        }
+        let patch = Patch::with_original(
+            patcher,
+            data.symbol_address.cast(),
+            data.patch_data.clone(),
+            data.original_instructions.clone(),
+        );
+        Self { data, patch }
     }
 
     /// The hooked function's original code, relocated so it can still be
@@ -129,7 +132,7 @@ impl<'a> Hook<'a> {
 
     /// Whether the hook is currently applied.
     pub fn is_applied(&self) -> bool {
-        self.state.is_applied()
+        self.patch.is_applied()
     }
 
     /// Patch the target so calls to it run the hook. Does nothing if the
@@ -139,10 +142,7 @@ impl<'a> Hook<'a> {
     /// The target must still be the function the hook was created for, and
     /// nothing else may patch the same bytes while this hook is applied.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe {
-            self.state
-                .apply(self.data.symbol_address, &self.data.patch_data)
-        }
+        Ok(unsafe { self.patch.apply() }?)
     }
 
     /// Restore the target's original instructions. Does nothing if the hook
@@ -152,10 +152,7 @@ impl<'a> Hook<'a> {
     /// The target's patched bytes must not have been changed by anything
     /// else since the hook was applied.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe {
-            self.state
-                .remove(self.data.symbol_address, &self.data.original_instructions)
-        }
+        Ok(unsafe { self.patch.remove() }?)
     }
 }
 

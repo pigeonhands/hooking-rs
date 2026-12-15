@@ -13,10 +13,10 @@ use std::ptr::NonNull;
 
 use super::HookWriter;
 use super::builder::HookBuilder;
-use super::patch_state::PatchState;
 use super::writer::decodable_code;
 use crate::asm;
 use crate::error::{HookingError, Result};
+use crate::patch::Patch;
 use stubbing::module::Module;
 use stubbing::os::in_near_range;
 
@@ -35,7 +35,7 @@ use stubbing::os::in_near_range;
 pub struct MiniHook<'a> {
     /// The hook's placed code and patch (see [`MiniHookData`]).
     pub data: MiniHookData<'a>,
-    state: PatchState<'a>,
+    patch: Patch<'a>,
 }
 
 /// The parts of a built [`MiniHook`]: its placed code (borrowed from the arena
@@ -93,7 +93,7 @@ impl<'a> MiniHook<'a> {
 
     /// Whether the hook is currently applied.
     pub fn is_applied(&self) -> bool {
-        self.state.is_applied()
+        self.patch.is_applied()
     }
 
     /// Patch the target so calls to it run the destination. Does nothing if
@@ -103,10 +103,7 @@ impl<'a> MiniHook<'a> {
     /// The target must still be the function the hook was created for, and
     /// nothing else may patch the same bytes while this hook is applied.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe {
-            self.state
-                .apply(self.data.symbol_address, &self.data.patch_data)
-        }
+        Ok(unsafe { self.patch.apply() }?)
     }
 
     /// Restore the target's original bytes. Does nothing if the hook isn't
@@ -116,10 +113,7 @@ impl<'a> MiniHook<'a> {
     /// The target's patched bytes must not have been changed by anything
     /// else since the hook was applied.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe {
-            self.state
-                .remove(self.data.symbol_address, &self.data.original_instructions)
-        }
+        Ok(unsafe { self.patch.remove() }?)
     }
 }
 
@@ -190,6 +184,12 @@ impl<'a> HookWriter<'a> {
         let thunk_data = (!near).then(|| placed(0, thunk_len));
         let original_instructions = target_code[..patch_data.len()].to_vec();
 
+        let patch = Patch::with_original(
+            self.patcher,
+            target.cast(),
+            patch_data.clone(),
+            original_instructions.clone(),
+        );
         Ok(MiniHook {
             data: MiniHookData {
                 symbol_address: target,
@@ -198,7 +198,7 @@ impl<'a> HookWriter<'a> {
                 patch_data,
                 original_instructions,
             },
-            state: PatchState::new(self.patcher),
+            patch,
         })
     }
 }

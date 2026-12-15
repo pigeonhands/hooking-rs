@@ -20,3 +20,14 @@ pub enum AssemblyError {
     #[error("Relocating instruction {0:?} is not supported")]
     UnsupportedRelocation(stubbing::x86::iced::Code),
 }
+
+impl From<stubbing::x86::relocate::RelocateError> for AssemblyError {
+    fn from(err: stubbing::x86::relocate::RelocateError) -> Self {
+        use stubbing::x86::relocate::RelocateError;
+        match err {
+            RelocateError::Decode => Self::RelocationError,
+            RelocateError::Unsupported(code) => Self::UnsupportedRelocation(code),
+            RelocateError::Iced(err) => Self::AssemblyError(err),
+        }
+    }
+}

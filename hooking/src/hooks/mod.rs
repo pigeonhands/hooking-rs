@@ -14,7 +14,6 @@ mod builder;
 mod hook;
 mod kind;
 mod mini;
-mod patch_state;
 mod writer;
 
 #[cfg(target_arch = "x86_64")]

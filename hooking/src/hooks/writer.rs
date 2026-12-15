@@ -11,8 +11,9 @@ use crate::arena::{CodeArena, DefaultArena};
 use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
+use stubbing::arch::HostArch;
 use stubbing::module::Module;
-use stubbing::os::{self, Host, Os};
+use stubbing::x86::relocate::code_window;
 
 use super::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
@@ -22,9 +23,6 @@ use super::save_registers::{
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
-
-/// The longest x86 instruction.
-const MAX_INSTRUCTION_LEN: usize = 15;
 
 /// Where each part of a hook's code is, as offsets into the code placed in
 /// the arena:
@@ -300,13 +298,8 @@ impl<'a> HookWriter<'a> {
 }
 
 /// The code at the start of `target` that relocation may decode: the
-/// longest patch, plus one more instruction that may start inside it.
-///
-/// Reading stops at the end of the page holding the last byte the longest
-/// patch could overwrite, so it never touches a page the patch wouldn't.
+/// longest patch, plus one more instruction that may start inside it,
+/// without touching a page the patch wouldn't.
 pub(in crate::hooks) unsafe fn decodable_code<'a>(target: NonNull<c_void>) -> &'a [u8] {
-    let start = target.as_ptr() as usize;
-    let page_end = os::align_up(start + asm::MAX_PATCH_LEN, Host::page_size());
-    let len = (asm::MAX_PATCH_LEN + MAX_INSTRUCTION_LEN).min(page_end - start);
-    unsafe { std::slice::from_raw_parts(target.as_ptr().cast(), len) }
+    unsafe { code_window::<HostArch>(target.cast(), asm::MAX_PATCH_LEN) }
 }
