@@ -55,6 +55,11 @@ pub enum HookingError {
     Stub(stubbing::Error),
 }
 
+// SAFETY: the pointers in `InvalidTarget` and `InvalidDestination` are only
+// addresses to report; they are never dereferenced.
+unsafe impl Send for HookingError {}
+unsafe impl Sync for HookingError {}
+
 impl From<stubbing::Error> for HookingError {
     fn from(err: stubbing::Error) -> Self {
         match err {
@@ -69,6 +74,20 @@ impl From<stubbing::Error> for HookingError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_send_sync<T: Send + Sync + 'static>() {}
+
+    #[test]
+    fn errors_cross_threads() {
+        assert_send_sync::<HookingError>();
+        let error = std::thread::spawn(|| -> Result<()> {
+            Err(HookingError::InvalidTarget(std::ptr::null()))
+        })
+        .join()
+        .unwrap()
+        .unwrap_err();
+        let _: Box<dyn std::error::Error + Send + Sync> = Box::new(error);
+    }
 
     #[test]
     fn stub_errors_show_their_cause() {
