@@ -67,6 +67,11 @@ pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, MacroHook<H>>;
 
 /// Called by `#[hook]` and `#[mini_hook]` when the program starts.
 ///
+/// If the hook can't be created (say the symbol isn't loaded), it is left
+/// unset: [`original_function`] gives `None` and enabling it fails with
+/// [`HookingError::NotHooked`]. This runs before `main`, where panicking
+/// would abort the program.
+///
 /// # Safety
 /// As for [`HookKind::by_name`].
 pub unsafe fn init_hook<H: HookKind>(
@@ -75,7 +80,9 @@ pub unsafe fn init_hook<H: HookKind>(
     symbol: &CStr,
     destination: *mut u8,
 ) {
-    let hook = unsafe { H::by_name(module, symbol, destination).unwrap() };
+    let Ok(hook) = (unsafe { H::by_name(module, symbol, destination) }) else {
+        return;
+    };
     let initialized = Initialized {
         original_function: hook.original_function(),
         hook: Mutex::new(MacroHook(hook)),
@@ -109,4 +116,29 @@ pub unsafe fn disable_hook<H: HookKind>(static_hook: &'static StaticHook<H>) -> 
 /// requirements of [`Hook::apply_hook`] and [`Hook::remove_hook`].
 pub unsafe fn get_hook<H>(static_hook: &'static StaticHook<H>) -> Result<StaticHookGuard<H>> {
     static_hook.hook()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn detour() {}
+
+    #[test]
+    fn a_missing_symbol_leaves_the_hook_unset() {
+        static HOOK: StaticHook = StaticHook::new();
+        unsafe {
+            init_hook(
+                &HOOK,
+                None,
+                c"hooking_no_such_symbol_5f1c",
+                detour as *mut u8,
+            )
+        };
+        assert!(original_function(&HOOK).is_none());
+        assert!(matches!(
+            unsafe { enable_hook(&HOOK) },
+            Err(HookingError::NotHooked)
+        ));
+    }
 }
