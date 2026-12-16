@@ -51,7 +51,7 @@ pub enum HookingError {
 
     /// Placing or assembling code with [`stubbing`] failed in a way that is
     /// neither a memory nor an assembly error.
-    #[error("Stub error")]
+    #[error(transparent)]
     Stub(stubbing::Error),
 }
 
@@ -63,5 +63,19 @@ impl From<stubbing::Error> for HookingError {
             stubbing::Error::Relocate(err) => Self::AssemblyError(err.into()),
             err => Self::Stub(err),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stub_errors_show_their_cause() {
+        let cause = stubbing::Error::UndefinedPart(3);
+        let message = cause.to_string();
+        let err = HookingError::from(cause);
+        assert!(matches!(err, HookingError::Stub(_)));
+        assert_eq!(err.to_string(), message);
     }
 }
