@@ -114,14 +114,39 @@ impl<'a> Hook<'a> {
     /// [`HookWriter::write_hook_table`](super::writer::HookWriter::write_hook_table),
     /// which writes the hook into the arena without patching — and want a
     /// [`Hook`] to manage applying it.
+    ///
+    /// The hook copies [`patch_data`](HookData::patch_data) and
+    /// [`original_instructions`](HookData::original_instructions) now: later
+    /// changes to those fields don't change what it writes.
+    ///
+    /// # Panics
+    /// If `patch_data` and `original_instructions` differ in length; see
+    /// [`try_new`](Self::try_new).
     pub fn new(data: HookData<'a>, patcher: &'a dyn PatchWriter) -> Self {
+        match Self::try_new(data, patcher) {
+            Ok(hook) => hook,
+            Err(_) => panic!("patch_data and original_instructions differ in length"),
+        }
+    }
+
+    /// Like [`new`](Self::new), but returns
+    /// [`HookingError::InvalidTarget`](crate::error::HookingError::InvalidTarget)
+    /// instead of panicking when `patch_data` and `original_instructions`
+    /// differ in length (removing the hook must restore exactly the bytes
+    /// applying it overwrote).
+    pub fn try_new(data: HookData<'a>, patcher: &'a dyn PatchWriter) -> Result<Self> {
+        if data.patch_data.len() != data.original_instructions.len() {
+            return Err(crate::error::HookingError::InvalidTarget(
+                data.symbol_address.as_ptr().cast_const(),
+            ));
+        }
         let patch = Patch::with_original(
             patcher,
             data.symbol_address.cast(),
             data.patch_data.clone(),
             data.original_instructions.clone(),
         );
-        Self { data, patch }
+        Ok(Self { data, patch })
     }
 
     /// The hooked function's original code, relocated so it can still be
@@ -176,9 +201,10 @@ pub struct HookData<'a> {
     /// pointer to it.
     pub original_fn_call_stub_data: &'a [u8],
     /// The bytes written over the start of the target to jump into the
-    /// trampoline — what [`apply_hook`](Hook::apply_hook) installs.
+    /// trampoline — what [`apply_hook`](Hook::apply_hook) installs. Copied by
+    /// [`Hook::new`]: changing it afterwards has no effect on that hook.
     pub patch_data: Vec<u8>,
     /// The target's original bytes, saved so [`remove_hook`](Hook::remove_hook)
-    /// can restore them.
+    /// can restore them; as long as `patch_data`. Copied by [`Hook::new`].
     pub original_instructions: Vec<u8>,
 }

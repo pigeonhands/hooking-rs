@@ -114,3 +114,17 @@ mod pc_capture {
         assert_original_sees_its_address(CALL_THUNK, CALL_THUNK_FUNCTION_OFFSET);
     }
 }
+
+/// `Hook::try_new` refuses data whose patch and saved bytes differ in
+/// length, rather than panicking.
+#[test]
+fn mismatched_hook_data_is_refused() {
+    let writer = hooking::HookWriter::from_static();
+    let mut data = hook(&writer, &target::HOOKABLE).data;
+    data.original_instructions.push(0x90);
+    let patcher = hooking::patch::ProtectPatcher::new();
+    assert!(matches!(
+        hooking::Hook::try_new(data, &patcher),
+        Err(hooking::error::HookingError::InvalidTarget(_))
+    ));
+}
