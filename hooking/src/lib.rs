@@ -141,3 +141,24 @@ pub fn original_function_ptr() -> Option<core::ptr::NonNull<core::ffi::c_void>> 
             .then(|| core::ptr::NonNull::new_unchecked(orig_addr))
     }
 }
+
+/// Inside a detour, gets a callable pointer to the original (unhooked) function,
+/// transmuted to `$fn_type`.
+///
+/// Must be the very first thing the detour does: it reads [`original_function_ptr`],
+/// which recovers the address from the trampoline's `r10`/`r11` before anything
+/// else clobbers them. Panics if used outside a running hook.
+///
+/// ```ignore
+/// let original = original!(extern "C" fn(*const c_char) -> i32);
+/// original(name)
+/// ```
+#[cfg(target_arch = "x86_64")]
+#[macro_export]
+macro_rules! original {
+    ($fn_type:ty) => {{
+        let original =
+            $crate::original_function_ptr().expect("original! must be used inside a hook");
+        unsafe { ::core::mem::transmute::<*mut ::core::ffi::c_void, $fn_type>(original.as_ptr()) }
+    }};
+}
