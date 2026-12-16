@@ -19,6 +19,9 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "push rbx",
         "push rbp",
         "mov rbp, rsp",
+        // Save the caller's rax: for a variadic callee, al holds how many
+        // vector registers carry arguments, so passthrough must restore it.
+        "push rax", // at [rbp-8]
 
         // Verify r10/r11 checksum from hooking's redirect stub.
         "mov rbx, r10",
@@ -54,11 +57,9 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "lea rsi, [rsp + 128]", // int_regs: past the saved SSE block
         "mov rdx, rsp",         // sse_regs: bottom of stack
 
-        // Stack: ret(8) + rbx(8) + rbp(8) + ints(48) + sse(128) = 200
-        // 200 % 16 = 8, so subtract 8 to align for the call.
-        "sub rsp, 8",
+        // Stack: ret(8) + rbx(8) + rbp(8) + rax(8) + ints(48) + sse(128)
+        // = 208, a multiple of 16: aligned for the call.
         "call {dispatch}",
-        "add rsp, 8",
 
         // rax = discriminant (0 = passthrough, 1 = int, 2 = float), rdx = payload.
         "test rax, rax",
@@ -80,11 +81,14 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "pop rcx",
         "pop r8",
         "pop r9",
-        "mov rax, rbx",
+        // Jump through r11 (scratch, never an argument), with the caller's
+        // rax back in place.
+        "mov r11, rbx",
+        "mov rax, [rbp-8]",
         "mov rsp, rbp",
         "pop rbp",
         "pop rbx",
-        "jmp rax",
+        "jmp r11",
 
         "2:",
         // action=1 or 2: override return value (payload in rdx).
@@ -106,6 +110,7 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
 
         "9:",
         // r10/r11 checksum mismatch — not called from a hook, bail.
+        "mov rsp, rbp",
         "pop rbp",
         "pop rbx",
         "ret",
@@ -157,9 +162,12 @@ pub(super) unsafe extern "C" fn call_original_trampoline(
         "mov r8,  [rsi+32]",
         "mov rcx, [rsi+24]",
         "mov rdx, [rsi+16]",
-        "mov rax, rsi", // save rsi ptr before clobbering
-        "mov rsi, [rax+8]",
-        "mov rdi, [rax+0]",
+        "mov r11, rsi", // save rsi ptr before clobbering
+        "mov rsi, [r11+8]",
+        "mov rdi, [r11+0]",
+        // al: the most vector registers a variadic callee may need to save
+        // (all eight are loaded), as the real count is unknown here.
+        "mov eax, 8",
         "call rbx",
         // Write return values to CallResult.
         "mov rcx, [rbp-8]",    // result ptr

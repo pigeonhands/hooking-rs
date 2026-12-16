@@ -400,3 +400,62 @@ fn dropping_a_removed_closure_hook_frees_it() {
     let call = std::hint::black_box(dropped_after_removal as extern "C" fn(u64) -> u64);
     assert_eq!(call(1), 3);
 }
+
+/// Returns the `al` it was called with: for a variadic System V callee, the
+/// number of vector registers holding arguments. Padded so the hook's jump
+/// fits without copying the `ret`.
+#[cfg(not(windows))]
+#[unsafe(naked)]
+extern "C" fn returns_al() -> u64 {
+    core::arch::naked_asm!("movzx eax, al", ".rept 16", "nop", ".endr", "ret",);
+}
+
+/// Call `f` with `al` set, as a caller of a variadic function does.
+#[cfg(not(windows))]
+fn call_with_al(f: extern "C" fn() -> u64, al: u8) -> u64 {
+    let out: u64;
+    unsafe {
+        core::arch::asm!(
+            "call {f}",
+            f = in(reg) f,
+            inout("rax") al as u64 => out,
+            clobber_abi("C"),
+        );
+    }
+    out
+}
+
+#[cfg(not(windows))]
+extern "C" fn returns_al_via_original(
+    original: usize,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+) -> DispatchResult {
+    let returned = unsafe { hooking::call_with_saved_regs(original, int_regs, sse_regs) };
+    DispatchResult::override_int(returned.int_val)
+}
+
+/// Passing through must hand the original the caller's `al`; calling the
+/// original from a dispatch must give it an `al` covering every vector
+/// register loaded.
+#[cfg(not(windows))]
+#[test]
+fn variadic_vector_count_reaches_the_original() {
+    let _serial = serial();
+    OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
+    let target = returns_al as *mut u8;
+    assert_eq!(call_with_al(returns_al, 3), 3);
+
+    let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
+    unsafe { hook.apply_hook().unwrap() };
+    for al in [0, 3, 8] {
+        assert_eq!(call_with_al(returns_al, al), al as u64);
+    }
+    unsafe { hook.remove_hook().unwrap() };
+
+    let mut hook =
+        unsafe { hooking::Hook::create_save_registers(target, returns_al_via_original).unwrap() };
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call_with_al(returns_al, 0), 8);
+    unsafe { hook.remove_hook().unwrap() };
+}
