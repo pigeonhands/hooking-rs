@@ -16,13 +16,13 @@ reflect = ["dep:facet"]
 
 [dependencies]
 facet = { version = "0.50.0-rc.7", optional = true }
-stubbing = { version = "0.1", path = "../../stubbing" }
+stubbing = { version = "0.1.1", path = "../../stubbing" }
 thiserror = "2.0.18"
 hooking_macros = { version = "0.7", path = "../hooking_macros/", optional = true}
 ctor = "1.0.7"
 
 [dev-dependencies]
-stubbing = { version = "0.1", path = "../../stubbing", features = ["x86-format"] }
+stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format"] }
 
 [target.'cfg(windows)'.profile.dev]
 split-debuginfo = "packed" # Or "off" to keep it all in the binary
