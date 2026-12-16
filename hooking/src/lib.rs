@@ -69,6 +69,15 @@
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
 //!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
 //!   `reflect` feature, for the types re-exported from it.
+//!
+//! # Limitations
+//!
+//! Hooks are built on [`stubbing`] and share its limitations: on Linux, a
+//! `fork`ed child shares hook code and swapped pages with its parent;
+//! relocated jumps and calls through out-of-reach pointers aren't
+//! compatible with hardware shadow stacks (CET); and hook code has no unwind
+//! information, so exceptions and backtraces may not get through a hooked
+//! function's trampoline. See stubbing's crate documentation.
 
 pub mod asm;
 pub mod error;
