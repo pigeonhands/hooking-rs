@@ -230,7 +230,12 @@ where
 
 /// A save-registers hook, as returned by [`HookBuilder::save_registers`] (a raw
 /// dispatch — no allocation, `detour` is `None`) and
-/// [`HookBuilder::save_registers_fn`] (a closure it owns and frees on drop).
+/// [`HookBuilder::save_registers_fn`] (a closure it owns).
+///
+/// Dropping it doesn't remove the hook. A closure is freed on drop only if
+/// the hook isn't applied; if it is, later calls pass straight through to
+/// the original and the closure is leaked, as a call may still be running
+/// it. Call [`remove_hook`](Hook::remove_hook) first to free it.
 ///
 /// It derefs to the underlying [`Hook`], so `apply_hook` / `remove_hook` /
 /// `original_function` work directly; converts to a bare [`Hook`] with
@@ -364,9 +369,17 @@ impl<'a> From<SavedRegisterHook<'a>> for Hook<'a> {
 #[cfg(target_arch = "x86_64")]
 impl Drop for SavedRegisterHook<'_> {
     fn drop(&mut self) {
-        // Free the owned closure, if any. Keeping the hook applied past this
-        // drop is the caller's responsibility (as with a raw `Hook`): `.into()`
-        // a `Hook` or `std::mem::forget` the wrapper to persist it.
+        // Dropping doesn't remove the hook (as with a raw `Hook`). While it is
+        // applied, calls still reach the context, so the closure can't be
+        // freed: a call may be running it, or about to. Point the context at
+        // nothing instead, so later calls pass straight through to the
+        // original, and leak the closure. Remove the hook first to free it.
+        if self.detour.is_some() && self.hook.is_applied() {
+            // If the context can't be rewritten, the closure is still in use.
+            let _ = unsafe { self.write_context([0, 0]) };
+            self.detour = None;
+            return;
+        }
         self.free_detour();
     }
 }

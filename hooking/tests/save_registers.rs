@@ -345,3 +345,58 @@ fn arguments_are_saved_in_the_platform_order() {
     );
     assert_eq!(call(), 6.5);
 }
+
+#[inline(never)]
+extern "C" fn dropped_while_applied(a: u64) -> u64 {
+    std::hint::black_box(a) + 1
+}
+
+#[inline(never)]
+extern "C" fn dropped_after_removal(a: u64) -> u64 {
+    std::hint::black_box(a) + 2
+}
+
+/// Dropping an applied closure hook must not free the closure the hook
+/// still calls: later calls pass through to the original instead.
+#[test]
+fn dropping_an_applied_closure_hook_passes_through() {
+    let _serial = serial();
+    let captured = std::sync::Arc::new(vec![7u64; 64]);
+    let held = captured.clone();
+    let mut hook = unsafe {
+        hooking::HookBuilder::at(dropped_while_applied as *mut u8)
+            .save_registers_fn(move |_| DispatchResult::OverrideInt(held[0]))
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    let call = std::hint::black_box(dropped_while_applied as extern "C" fn(u64) -> u64);
+    assert_eq!(call(1), 7);
+
+    drop(hook);
+    // Reuse the freed memory, as the crash this guards against needed.
+    let _churn: Vec<Vec<u8>> = (0..64).map(|_| vec![0xAB; 64]).collect();
+    assert_eq!(call(1), 2); // the original
+    // The closure was kept alive (leaked), not freed.
+    assert_eq!(std::sync::Arc::strong_count(&captured), 2);
+}
+
+/// Once removed, dropping frees the closure.
+#[test]
+fn dropping_a_removed_closure_hook_frees_it() {
+    let _serial = serial();
+    let captured = std::sync::Arc::new(());
+    let held = captured.clone();
+    let mut hook = unsafe {
+        hooking::HookBuilder::at(dropped_after_removal as *mut u8).save_registers_fn(move |_| {
+            let _ = &held;
+            DispatchResult::OverrideInt(0)
+        })
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    unsafe { hook.remove_hook().unwrap() };
+    drop(hook);
+    assert_eq!(std::sync::Arc::strong_count(&captured), 1);
+    let call = std::hint::black_box(dropped_after_removal as extern "C" fn(u64) -> u64);
+    assert_eq!(call(1), 3);
+}
