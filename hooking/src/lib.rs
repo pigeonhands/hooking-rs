@@ -1,4 +1,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// facet's derive brings in an identifier `ʄ`, which (on nightly) makes every
+// variable named `f` a "confusable" warning.
+#![cfg_attr(feature = "reflect", allow(confusable_idents))]
 #![warn(missing_docs)]
 //! Function hooking (detours) for Linux and Windows on x86-64 and x86.
 //!
@@ -64,11 +67,14 @@
 //! - `macros` (default) — the `#[hook]` / `#[mini_hook]` attribute macros.
 //! - `reflect` — derive `facet::Facet` on [`DispatchResult`] / [`CallResult`]
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
-//!   return them.
+//!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
+//!   `reflect` feature, for the types re-exported from it.
 
 pub mod asm;
 pub mod error;
 pub mod hooks;
+#[cfg(feature = "reflect")]
+pub mod reflect;
 
 /// Where hook code lives: the code arenas, from [`stubbing`].
 pub use stubbing::arena;

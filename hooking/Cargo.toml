@@ -11,8 +11,9 @@ repository = "https://github.com/pigeonhands/hooking-rs"
 default = ["macros"]
 macros = [ "hooking_macros" ]
 # Derive `facet::Facet` on the public hook types (e.g. `DispatchResult`) so a
-# reflection-based consumer (such as a scripting runtime) can register them.
-reflect = ["dep:facet"]
+# reflection-based consumer (such as a scripting runtime) can register them;
+# start from `hooking::reflect::roots()`. Also reflects stubbing's types.
+reflect = ["dep:facet", "stubbing/reflect"]
 
 [dependencies]
 facet = { version = "0.50.0-rc.7", optional = true }
