@@ -20,6 +20,8 @@ mod writer;
 #[cfg(target_arch = "x86_64")]
 mod call;
 #[cfg(target_arch = "x86_64")]
+mod detour;
+#[cfg(target_arch = "x86_64")]
 mod save_registers;
 #[cfg(target_arch = "x86_64")]
 mod signature;
@@ -29,13 +31,13 @@ mod typed;
 #[cfg(target_arch = "x86_64")]
 pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 #[cfg(target_arch = "x86_64")]
+pub use self::detour::{detour, detour_by_name};
+#[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 #[cfg(target_arch = "x86_64")]
 pub use self::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 #[cfg(target_arch = "x86_64")]
-pub use self::typed::{
-    ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, WithCall, detour, detour_by_name,
-};
+pub use self::typed::{ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, WithCall};
 
 pub use self::builder::HookBuilder;
 #[cfg(target_arch = "x86_64")]
