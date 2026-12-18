@@ -3,10 +3,13 @@
 //!
 //! See [`TypedDetour`].
 
+use core::ffi::CStr;
+
 use crate::error::{HookingError, Result};
 
 use super::builder::{HookBuilder, SavedRegisterHook};
 use super::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
+use super::hook::Hook;
 use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 
 /// A type a hooked function's argument can be read as.
@@ -421,6 +424,9 @@ impl<'w> HookBuilder<'_, 'w> {
     /// unsafe { hook.apply_hook().unwrap() };
     /// ```
     ///
+    /// [`Hook::create_typed`] and [`Hook::by_name_typed`] are this with the
+    /// default arena and patcher.
+    ///
     /// Fails with [`HookingError::Signature`] if an argument would be passed on
     /// the stack (more than 6 integer or 8 float arguments on Linux, more than
     /// 4 arguments on Windows).
@@ -434,6 +440,44 @@ impl<'w> HookBuilder<'_, 'w> {
     ) -> Result<SavedRegisterHook<'w>> {
         let signature = register_signature::<M, D>()?;
         unsafe { self.save_registers_call(signature, move |call| detour.invoke(call)) }
+    }
+}
+
+impl Hook<'static> {
+    /// Create a hook on `target` whose detour is a [`TypedDetour`], using the
+    /// default arena and patcher: [`HookBuilder::at`]`(target).`[`typed_detour`](HookBuilder::typed_detour)`(detour)`.
+    /// The hook starts unapplied; [`hooking::detour`](crate::detour) also
+    /// applies it.
+    ///
+    /// ```no_run
+    /// use hooking::Hook;
+    /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
+    /// let mut hook = unsafe { Hook::create_typed(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+    /// unsafe { hook.apply_hook().unwrap() }; // add(6, 7) now returns 42
+    /// ```
+    ///
+    /// # Safety
+    /// As for [`HookBuilder::typed_detour`].
+    pub unsafe fn create_typed<M, D: TypedDetour<M>>(
+        target: *mut u8,
+        detour: D,
+    ) -> Result<SavedRegisterHook<'static>> {
+        unsafe { HookBuilder::at(target).typed_detour(detour) }
+    }
+
+    /// Create a hook on the exported function `symbol` — in `module`, or in
+    /// any loaded module for `None` — whose detour is a [`TypedDetour`], using
+    /// the default arena and patcher. The hook starts unapplied;
+    /// [`hooking::detour_by_name`](crate::detour_by_name) also applies it.
+    ///
+    /// # Safety
+    /// As for [`HookBuilder::typed_detour`].
+    pub unsafe fn by_name_typed<M, D: TypedDetour<M>>(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        detour: D,
+    ) -> Result<SavedRegisterHook<'static>> {
+        unsafe { HookBuilder::symbol(module, symbol).typed_detour(detour) }
     }
 }
 

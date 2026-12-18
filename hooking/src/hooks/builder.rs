@@ -97,22 +97,19 @@ impl<'t> HookBuilder<'t, 'static> {
 
     /// Hook the exported function `symbol`, resolved in any loaded module.
     pub fn by_name(symbol: &'t CStr) -> Self {
-        Self {
-            target: Target::Symbol {
-                module: None,
-                symbol,
-            },
-            writer: HookWriter::from_static(),
-        }
+        Self::symbol(None, symbol)
     }
 
     /// Hook the exported function `symbol` resolved within `module`.
     pub fn in_module(module: &'t CStr, symbol: &'t CStr) -> Self {
+        Self::symbol(Some(module), symbol)
+    }
+
+    /// Hook the exported function `symbol`, resolved in `module`, or in any
+    /// loaded module when `module` is `None`.
+    pub(crate) fn symbol(module: Option<&'t CStr>, symbol: &'t CStr) -> Self {
         Self {
-            target: Target::Symbol {
-                module: Some(module),
-                symbol,
-            },
+            target: Target::Symbol { module, symbol },
             writer: HookWriter::from_static(),
         }
     }

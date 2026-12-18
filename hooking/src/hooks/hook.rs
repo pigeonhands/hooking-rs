@@ -43,11 +43,7 @@ impl Hook<'static> {
         symbol: &CStr,
         destination: *mut u8,
     ) -> Result<Self> {
-        let builder = match module {
-            Some(module) => HookBuilder::in_module(module, symbol),
-            None => HookBuilder::by_name(symbol),
-        };
-        unsafe { builder.detour(destination) }
+        unsafe { HookBuilder::symbol(module, symbol).detour(destination) }
     }
 
     /// Create a hook on `target` using the default arena and patcher.

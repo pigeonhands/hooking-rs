@@ -1,5 +1,5 @@
-//! Typed detours: `HookBuilder::typed_detour`, `hooking::detour` and
-//! `hooking::detour_by_name`, whose closure types are the hooked signature.
+//! Typed detours: `HookBuilder::typed_detour`, `Hook::create_typed`,
+//! `Hook::by_name_typed`, `hooking::detour` and `hooking::detour_by_name`, whose closure types are the hooked signature.
 #![cfg(target_arch = "x86_64")]
 
 use std::hint::black_box;
@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use hooking::error::HookingError;
-use hooking::{ArgError, ArgValue, Call, HookBuilder};
+use hooking::{ArgError, ArgValue, Call, Hook, HookBuilder};
 
 /// The tests patch code pages, so they run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -65,6 +65,18 @@ extern "C" fn note(value: u64) {
 
 fn call_note(value: u64) {
     black_box(note as extern "C" fn(u64))(value)
+}
+
+#[test]
+fn create_typed_returns_an_unapplied_hook() {
+    let _serial = serial();
+    let mut hook =
+        unsafe { Hook::create_typed(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+    assert!(!hook.is_applied());
+    assert_eq!(call_add(6, 7), 13);
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call_add(6, 7), 42);
+    unsafe { hook.remove_hook().unwrap() };
 }
 
 #[test]
@@ -307,6 +319,24 @@ fn an_argument_on_the_stack_is_refused_at_install() {
         Err(other) => panic!("wrong error: {other}"),
         Ok(_) => panic!("installed a detour that can't read its arguments"),
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn by_name_typed_returns_an_unapplied_hook() {
+    let _serial = serial();
+    let mut hook = unsafe {
+        Hook::by_name_typed(None, c"labs", |n: i64| -> Option<i64> {
+            (n == -5).then_some(55)
+        })
+    }
+    .unwrap();
+    let labs = black_box(libc::labs as unsafe extern "C" fn(i64) -> i64);
+    assert!(!hook.is_applied());
+    assert_eq!(unsafe { labs(-5) }, 5);
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(unsafe { labs(-5) }, 55);
+    unsafe { hook.remove_hook().unwrap() };
 }
 
 #[cfg(target_os = "linux")]

@@ -13,13 +13,14 @@
 //! From the most convenient to the lowest level:
 //!
 //! - **Typed detours** (x86-64) — [`detour`] / [`detour_by_name`] (or
-//!   [`HookBuilder::typed_detour`]) take a closure whose parameter and return
+//!   [`Hook::create_typed`] / [`Hook::by_name_typed`]) take a closure whose parameter and return
 //!   types are the hooked function's signature: `|a: u64, b: u64| Some(a + b)`.
 //!   `Some` overrides the return, `None` lets the original run, and an optional
 //!   leading `call: &`[`Call`] runs the original (with the caller's arguments
 //!   or with new ones) or rewrites an argument. See
 //!   [`TypedDetour`]. `detour` and `detour_by_name` return the hook already
-//!   applied; `typed_detour` leaves applying it to you.
+//!   applied; `Hook::create_typed` and `Hook::by_name_typed` leave applying it
+//!   to you.
 //! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
 //! - **[`Hook`]** — [`Hook::create`] (by address) or [`Hook::by_name`] (by
