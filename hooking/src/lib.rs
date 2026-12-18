@@ -17,7 +17,8 @@
 //!   types are the hooked function's signature: `|a: u64, b: u64| Some(a + b)`.
 //!   `Some` overrides the return, `None` lets the original run, and an optional
 //!   leading `call: &`[`Call`] runs the original or rewrites an argument. See
-//!   [`TypedDetour`].
+//!   [`TypedDetour`]. `detour` and `detour_by_name` return the hook already
+//!   applied; `typed_detour` leaves applying it to you.
 //! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
 //! - **[`Hook`]** — [`Hook::create`] (by address) or [`Hook::by_name`] (by
@@ -55,7 +56,6 @@
 //!
 //! // Arguments only: Some(value) returns it, None lets the original run.
 //! let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
-//! unsafe { hook.apply_hook().unwrap() };
 //! assert_eq!(call(6, 7), 42);
 //!
 //! // With the call: run the original once, and keep or change its result.

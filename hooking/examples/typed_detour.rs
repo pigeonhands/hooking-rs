@@ -1,7 +1,8 @@
 //! Typed detours: the closure's parameter and return types are the hooked
 //! function's signature, so arguments arrive as ordinary Rust values.
 //!
-//! - `hooking::detour(target, |a: u64, b: u64| ...)` hooks by address.
+//! - `hooking::detour(target, |a: u64, b: u64| ...)` hooks by address and
+//!   applies the hook.
 //! - A leading `call: &Call` parameter gives the call itself: run the original
 //!   (at most once) or rewrite an argument.
 //! - `Some(value)` returns `value`; `None` lets the original run, or returns
@@ -39,7 +40,6 @@ fn main() {
         })
     }
     .expect("hook add");
-    unsafe { hook.apply_hook().unwrap() };
     println!("args only:     add(2, 3) = {}", call_add(2, 3));
     println!("passed through: add(0, 3) = {}", call_add(0, 3));
     assert_eq!(call_add(2, 3), 105);
@@ -88,7 +88,6 @@ fn main() {
             })
         }
         .expect("hook labs");
-        unsafe { hook.apply_hook().unwrap() };
         println!(
             "by name:       labs(-1) = {}, labs(-2) = {}",
             unsafe { labs(-1) },

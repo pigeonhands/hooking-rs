@@ -68,6 +68,20 @@ fn call_note(value: u64) {
 }
 
 #[test]
+fn detour_returns_an_applied_hook() {
+    let _serial = serial();
+    let mut hook =
+        unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+    assert!(hook.is_applied());
+    assert_eq!(call_add(6, 7), 42);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call_add(6, 7), 13);
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call_add(6, 7), 42);
+    unsafe { hook.remove_hook().unwrap() };
+}
+
+#[test]
 fn an_argument_only_detour_overrides_or_passes_through() {
     let _serial = serial();
     let bias = 100;
@@ -77,7 +91,6 @@ fn an_argument_only_detour_overrides_or_passes_through() {
         })
     }
     .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_add(2, 3), 105);
     assert_eq!(call_add(0, 3), 3); // None: the original ran
     unsafe { hook.remove_hook().unwrap() };
@@ -116,7 +129,6 @@ fn reads_mixed_int_and_float_arguments() {
         })
     }
     .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_mix(-7, 2.5, 4.0), -1.5);
     assert_eq!(*SEEN.lock().unwrap(), Some((-7, 2.5, 4.0)));
     unsafe { hook.remove_hook().unwrap() };
@@ -131,7 +143,6 @@ fn an_f32_return_keeps_its_width() {
         })
     }
     .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_halve(3.0), 4.5);
     unsafe { hook.remove_hook().unwrap() };
 }
@@ -146,7 +157,6 @@ fn pointer_arguments_and_returns() {
         })
     }
     .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     let returned = call_first_byte(bytes.as_ptr());
     assert_eq!(unsafe { *returned }, b'o');
     unsafe { hook.remove_hook().unwrap() };
@@ -158,7 +168,6 @@ fn a_void_function_is_skipped_with_some_unit() {
     let mut hook =
         unsafe { hooking::detour(note as *mut u8, |value: u64| (value == 13).then_some(())) }
             .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     call_note(13);
     assert_eq!(NOTED.load(Ordering::SeqCst), 0); // skipped
     call_note(7);
@@ -179,7 +188,6 @@ fn rewrites_an_argument_through_the_call() {
         )
     }
     .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_add(2, 3), 203);
     unsafe { hook.remove_hook().unwrap() };
 }
@@ -189,7 +197,6 @@ fn swaps_the_typed_detour_while_applied() {
     let _serial = serial();
     let mut hook =
         unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
-    unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_add(2, 3), 6);
     unsafe { hook.set_typed_detour(|a: u64, b: u64| Some(a.pow(b as u32))) }.unwrap();
     assert_eq!(call_add(2, 3), 8);
@@ -226,7 +233,6 @@ fn hooks_a_libc_symbol_by_name() {
     }
     .unwrap();
     let labs = black_box(libc::labs as unsafe extern "C" fn(i64) -> i64);
-    unsafe { hook.apply_hook().unwrap() };
     assert_eq!(unsafe { labs(-5) }, 55);
     assert_eq!(unsafe { labs(-6) }, 6);
     unsafe { hook.remove_hook().unwrap() };
