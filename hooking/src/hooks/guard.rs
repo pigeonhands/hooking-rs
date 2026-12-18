@@ -1,0 +1,135 @@
+//! [`HookGuard`]: an applied hook that is removed when the guard is dropped.
+//!
+//! [`Guard::guard`] applies any hook and hands back its guard:
+//!
+//! ```
+//! use hooking::{Guard, Hook};
+//! #[inline(never)]
+//! extern "C" fn target(a: u64) -> u64 { std::hint::black_box(a) }
+//! extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let call = std::hint::black_box(target as extern "C" fn(u64) -> u64);
+//! {
+//!     let hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//!     let _guard = unsafe { hook.guard() }.unwrap();
+//!     assert_eq!(call(1), 2); // `target` runs `detour`
+//! } // the guard is dropped: the hook is removed
+//! assert_eq!(call(1), 1);
+//! ```
+
+use std::mem::ManuallyDrop;
+use std::ops::{Deref, DerefMut};
+
+use super::HookKind;
+use crate::error::Result;
+
+/// Applies a hook and guards it: the returned [`HookGuard`] removes the hook
+/// when dropped. Implemented for every [`HookKind`] and, on x86-64, for
+/// [`SavedRegisterHook`](super::SavedRegisterHook).
+pub trait Guard: Sized {
+    /// Applies the hook (if it isn't already) and returns a guard that removes
+    /// it when dropped.
+    ///
+    /// # Safety
+    /// As for applying and removing the hook: the target must still be the
+    /// function it was created for, nothing else may patch the same bytes
+    /// while it is applied, and nothing may change them before it is removed.
+    unsafe fn guard(self) -> Result<HookGuard<Self>>;
+}
+
+impl<T: HookKind> Guard for T {
+    unsafe fn guard(self) -> Result<HookGuard<Self>> {
+        unsafe { HookGuard::apply_with(self, T::apply_hook, T::remove_hook) }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Guard for super::SavedRegisterHook<'_> {
+    unsafe fn guard(self) -> Result<HookGuard<Self>> {
+        // Removing before the drop also frees the hook's owned closure.
+        unsafe { HookGuard::apply_with(self, |hook| hook.apply_hook(), |hook| hook.remove_hook()) }
+    }
+}
+
+/// How a guard removes the hook it holds.
+type Remove<H> = unsafe fn(&mut H) -> Result<()>;
+
+/// An applied hook, removed when the guard is dropped.
+///
+/// Made by [`Guard::guard`]. It derefs to the hook. [`into_inner`](Self::into_inner) takes the hook back
+/// still applied, so it is no longer removed on drop; [`remove`](Self::remove)
+/// removes it now and reports an error, which dropping can't.
+///
+/// Dropping the guard removes the hook, then drops it. If removal fails the
+/// error is ignored and the hook is dropped still applied, as dropping an
+/// applied hook would.
+pub struct HookGuard<H> {
+    hook: ManuallyDrop<H>,
+    remove: Remove<H>,
+}
+
+impl<H> HookGuard<H> {
+    /// Applies `hook` with `apply`, guarding it for `remove`.
+    ///
+    /// # Safety
+    /// As for the hook's `apply_hook` and `remove_hook`.
+    pub(super) unsafe fn apply_with(
+        mut hook: H,
+        apply: unsafe fn(&mut H) -> Result<()>,
+        remove: Remove<H>,
+    ) -> Result<Self> {
+        unsafe { apply(&mut hook)? };
+        Ok(Self {
+            hook: ManuallyDrop::new(hook),
+            remove,
+        })
+    }
+
+    /// Takes the hook back without removing it: it stays applied.
+    pub fn into_inner(self) -> H {
+        let mut guard = ManuallyDrop::new(self);
+        // SAFETY: `guard` is never dropped, so the hook is taken exactly once.
+        unsafe { ManuallyDrop::take(&mut guard.hook) }
+    }
+
+    /// Removes the hook now, returning it (no longer applied).
+    ///
+    /// # Safety
+    /// As for the hook's `remove_hook`: the target's patched bytes must not
+    /// have been changed by anything else since the hook was applied.
+    pub unsafe fn remove(self) -> Result<H> {
+        let remove = self.remove;
+        let mut hook = self.into_inner();
+        unsafe { remove(&mut hook)? };
+        Ok(hook)
+    }
+}
+
+impl<H> Deref for HookGuard<H> {
+    type Target = H;
+
+    fn deref(&self) -> &H {
+        &self.hook
+    }
+}
+
+impl<H> DerefMut for HookGuard<H> {
+    fn deref_mut(&mut self) -> &mut H {
+        &mut self.hook
+    }
+}
+
+impl<H> Drop for HookGuard<H> {
+    fn drop(&mut self) {
+        // A failed removal leaves the hook applied; there is nowhere to
+        // report it from a drop. Call `remove` to see the error.
+        let _ = unsafe { (self.remove)(&mut self.hook) };
+        // SAFETY: dropped once, here; the guard isn't used after.
+        unsafe { ManuallyDrop::drop(&mut self.hook) }
+    }
+}
+
+impl<H: std::fmt::Debug> std::fmt::Debug for HookGuard<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("HookGuard").field(&*self.hook).finish()
+    }
+}

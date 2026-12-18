@@ -14,6 +14,8 @@
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
 //! - **[`Hook`]** — [`Hook::create`] (by address) or [`Hook::by_name`] (by
 //!   symbol) build a detour whose signature matches the target.
+//! - **Scoped hooks** — [`Guard::guard`] applies any hook and returns a
+//!   [`HookGuard`] that removes it when dropped.
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
 //!   ([`at`](HookBuilder::at) / [`by_name`](HookBuilder::by_name)), then a
 //!   detour.
@@ -149,7 +151,9 @@ cfg_select! {
     _ => {}
 }
 
-pub use hooks::{Hook, HookBuilder, HookData, HookKind, HookWriter, MiniHook, MiniHookData};
+pub use hooks::{
+    Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook, MiniHookData,
+};
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{

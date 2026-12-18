@@ -29,6 +29,7 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
 - **Save-registers hooks** (x86_64): hook a function *without knowing its signature* — the trampoline saves the argument registers and calls your dispatch, which reads/rewrites them and returns a `DispatchResult`. The detour is a raw function or a Rust closure (`HookBuilder::save_registers_fn`), and each hook carries its own dispatch (no global state).
 - **Signature-aware hooks** (x86_64): give a save-registers hook a `Signature` (each argument's class and the return class) with `HookBuilder::save_registers_call`. The detour gets a `Call` — arguments by position, typed, in the right register for the platform, and the original run at most once — and returns an `Outcome`: pass through, or return a value (an int or pointer in `rax`, a float in `xmm0`).
+- **Scoped hooks**: `hook.guard()` (the `Guard` trait, for every kind of hook) applies a hook and returns a `HookGuard` that removes it when dropped.
 - **`HookBuilder`**: a fluent front-end — pick a target (`at` / `by_name`), then a detour (`detour`, `save_registers`, `save_registers_fn` or `save_registers_call`).
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
@@ -261,6 +262,7 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
+| `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `into_inner` to keep it |
 | `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
 | `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original` run once, float and pointer returns |
 

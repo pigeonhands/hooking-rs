@@ -11,6 +11,7 @@
 //! ```
 
 mod builder;
+mod guard;
 mod hook;
 mod kind;
 mod mini;
@@ -33,6 +34,7 @@ pub use self::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 pub use self::builder::HookBuilder;
 #[cfg(target_arch = "x86_64")]
 pub use self::builder::{Dispatch, SavedRegisterHook};
+pub use self::guard::{Guard, HookGuard};
 pub use self::hook::{Hook, HookData};
 pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
