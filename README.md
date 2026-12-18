@@ -49,7 +49,7 @@ assert_eq!(add(6, 7), 42);
 // With the call: run the original, then keep or change what it returned.
 unsafe {
     hook.set_typed_detour(|call: &Call, _a: u64, _b: u64| -> Option<u64> {
-        let sum = call.call_original_as::<u64>();
+        let sum = call.call_original_forwarded::<u64>();
         if sum > 10 { Some(10) } else { None } // None returns `sum`; the original doesn't run again
     })?
 };
@@ -138,8 +138,8 @@ unsafe { hook.remove_hook()? };
 ### Hook through a signature (x86_64)
 
 A `Signature` says what the saved registers hold, so arguments are read by position and typed,
-on either platform. `call_original` runs the original at most once: passing through after it
-returns that result rather than running it again.
+on either platform. `call_original_forwarded_raw` runs the original with the caller's arguments at
+most once: passing through after it returns that result rather than running it again.
 
 ```rust
 use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
@@ -156,7 +156,7 @@ let mut hook = unsafe {
             Outcome::Passthrough
         }
         // Run the original and change what it returned.
-        _ => match call.call_original() {
+        _ => match call.call_original_forwarded_raw() {
             ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
             _ => Outcome::Passthrough,
         },
@@ -314,7 +314,7 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `original_function_ptr` | x86_64 | `Hook::create` on a local function, reaching the original with no stored state |
 | `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
 | `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
-| `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original` run once, float and pointer returns |
+| `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original_forwarded_raw` run once, float and pointer returns |
 | `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
 | `mini_hook` | all | `MiniHook::create`, calling the original through `original_function()` |

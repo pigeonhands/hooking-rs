@@ -238,8 +238,8 @@ pub struct WithCall;
 /// leading [`&Call`](Call) for the call itself. It returns `Option<R>`, where
 /// `R` is the function's [`HookReturn`] type: `Some(value)` returns `value`
 /// instead of running the original, and `None` lets the original run (or, if
-/// the detour already ran it with [`Call::call_original`], returns what it
-/// returned). A void function's detour returns `Option<()>`.
+/// the detour already ran it with [`Call::call_original_forwarded`], returns
+/// what it returned). A void function's detour returns `Option<()>`.
 ///
 /// ```no_run
 /// use hooking::Call;
@@ -251,7 +251,7 @@ pub struct WithCall;
 /// // With the call: run the original, and keep its result unless it is zero.
 /// unsafe {
 ///     hook.set_typed_detour(|call: &Call, _a: u64, _b: u64| -> Option<u64> {
-///         match call.call_original_as::<u64>() {
+///         match call.call_original_forwarded::<u64>() {
 ///             0 => Some(42),
 ///             _ => None, // returns what the original returned; it doesn't run again
 ///         }
@@ -401,10 +401,11 @@ impl SavedRegisterHook<'_> {
 }
 
 impl Call<'_> {
-    /// Runs the original (at most once, as [`call_original`](Self::call_original))
-    /// and returns its result as `R`.
-    pub fn call_original_as<R: HookReturn>(&self) -> R {
-        R::from_return(self.call_original())
+    /// Runs the original with the caller's arguments, at most once, as
+    /// [`call_original_forwarded_raw`](Self::call_original_forwarded_raw)
+    /// does, and returns its result as `R`.
+    pub fn call_original_forwarded<R: HookReturn>(&self) -> R {
+        R::from_return(self.call_original_forwarded_raw())
     }
 }
 

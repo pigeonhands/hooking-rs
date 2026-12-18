@@ -32,8 +32,8 @@
 //!   takes a [`Signature`] (each argument's [`ArgClass`] and the
 //!   [`ReturnClass`]), which places every argument in its register by the
 //!   platform's calling convention. The detour gets a [`Call`] — typed
-//!   arguments by position, and [`Call::call_original`], which runs the
-//!   original at most once — and returns an [`Outcome`]. Typed detours are
+//!   arguments by position, and [`Call::call_original_forwarded_raw`], which
+//!   runs the original at most once — and returns an [`Outcome`]. Typed detours are
 //!   built on this; use it when the signature is only known at runtime.
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
@@ -61,7 +61,7 @@
 //! // With the call: run the original once, and keep or change its result.
 //! unsafe {
 //!     hook.set_typed_detour(|call: &Call, _a: u64, _b: u64| -> Option<u64> {
-//!         let sum = call.call_original_as::<u64>();
+//!         let sum = call.call_original_forwarded::<u64>();
 //!         if sum > 10 { Some(10) } else { None }
 //!     })
 //! }
@@ -126,7 +126,7 @@
 //! let mut hook = unsafe {
 //!     HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| {
 //!         call.set_arg(1, ArgValue::F64(10.0)).unwrap(); // rewrite `factor`
-//!         match call.call_original() {
+//!         match call.call_original_forwarded_raw() {
 //!             ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
 //!             _ => Outcome::Passthrough,
 //!         }

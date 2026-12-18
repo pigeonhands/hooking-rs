@@ -83,9 +83,9 @@ fn passthrough_after_calling_the_original_does_not_run_it_again() {
     with_scale_hook(
         |call| {
             assert!(!call.called_original());
-            assert_eq!(call.call_original(), ReturnValue::F32(6.0));
+            assert_eq!(call.call_original_forwarded_raw(), ReturnValue::F32(6.0));
             // A second call returns the same result without running it.
-            assert_eq!(call.call_original(), ReturnValue::F32(6.0));
+            assert_eq!(call.call_original_forwarded_raw(), ReturnValue::F32(6.0));
             Outcome::Passthrough
         },
         || assert_eq!(call_scale(3, 2.0), 6.0),
@@ -99,7 +99,7 @@ fn wraps_the_original_result() {
     with_scale_hook(
         |call| {
             call.set_arg(0, ArgValue::Int(4)).unwrap();
-            match call.call_original() {
+            match call.call_original_forwarded_raw() {
                 ReturnValue::F32(r) => Outcome::Return(ReturnValue::F32(r + 0.5)),
                 other => panic!("unexpected {other:?}"),
             }

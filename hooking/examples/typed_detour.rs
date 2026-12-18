@@ -6,7 +6,7 @@
 //! - A leading `call: &Call` parameter gives the call itself: run the original
 //!   (at most once) or rewrite an argument.
 //! - `Some(value)` returns `value`; `None` lets the original run, or returns
-//!   what `call.call_original_as()` already got.
+//!   what `call.call_original_forwarded()` already got.
 //! - `hooking::detour_by_name(None, c"symbol", ...)` hooks an exported function.
 
 use std::hint::black_box;
@@ -49,7 +49,7 @@ fn main() {
     // the detour in place, on the same hook.
     unsafe {
         hook.set_typed_detour(|call: &Call, a: u64, b: u64| -> Option<u64> {
-            let sum = call.call_original_as::<u64>();
+            let sum = call.call_original_forwarded::<u64>();
             println!("  add({a}, {b}): the original returned {sum}");
             if sum > 10 { Some(10) } else { None } // None: return `sum`, without running it again
         })

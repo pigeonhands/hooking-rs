@@ -12,7 +12,7 @@
 //!         if let Some(ArgValue::F32(x)) = call.arg(1) {
 //!             call.set_arg(1, ArgValue::F32(x * 2.0)).unwrap(); // double x
 //!         }
-//!         match call.call_original() {
+//!         match call.call_original_forwarded_raw() {
 //!             ReturnValue::F32(r) => Outcome::Return(ReturnValue::F32(r + 1.0)),
 //!             _ => Outcome::Passthrough,
 //!         }
@@ -103,8 +103,8 @@ impl ReturnValue {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outcome {
     /// Let the original run with the current arguments. If the detour already
-    /// ran it with [`Call::call_original`], return that result instead: the
-    /// original never runs twice for one call.
+    /// ran it with [`Call::call_original_forwarded_raw`], return that result
+    /// instead: the original never runs twice for one call.
     Passthrough,
     /// Return this value without running the original (again).
     Return(ReturnValue),
@@ -282,9 +282,10 @@ impl<'a> Call<'a> {
         Ok(())
     }
 
-    /// Run the original with the current arguments and return its result.
-    /// It runs once per call: later calls return the same result.
-    pub fn call_original(&self) -> ReturnValue {
+    /// Run the original with the arguments the caller passed (as rewritten by
+    /// [`set_arg`](Self::set_arg)) and return its result. It runs once per
+    /// call: later calls return the same result.
+    pub fn call_original_forwarded_raw(&self) -> ReturnValue {
         if let Some(returned) = self.result.get() {
             return returned;
         }
@@ -295,7 +296,8 @@ impl<'a> Call<'a> {
         returned
     }
 
-    /// Whether [`call_original`](Self::call_original) has run.
+    /// Whether [`call_original_forwarded_raw`](Self::call_original_forwarded_raw)
+    /// has run.
     pub fn called_original(&self) -> bool {
         self.result.get().is_some()
     }

@@ -3,8 +3,8 @@
 //! A `Signature` lists each argument's class and the return class; it works
 //! out which saved register every argument is in, by the platform's calling
 //! convention. The detour gets a `Call`: it reads and rewrites arguments by
-//! position, can run the original once with `call_original`, and returns an
-//! `Outcome` — pass through, or return a value of its own. A float return is
+//! position, can run the original once with `call_original_forwarded_raw`,
+//! and returns an `Outcome` — pass through, or return a value of its own. A float return is
 //! put in `xmm0`, an integer or pointer in `rax`.
 //!
 //! Compare `save_registers.rs`, which hooks the same `scale` with raw registers
@@ -75,12 +75,12 @@ fn main() {
                 // through afterwards returns that result: the original doesn't
                 // run a second time.
                 7 => {
-                    let returned = call.call_original();
+                    let returned = call.call_original_forwarded_raw();
                     println!("  the original returned {returned:?}, keeping it");
                     Outcome::Passthrough
                 }
                 // Run the original and change what it returned.
-                _ => match call.call_original() {
+                _ => match call.call_original_forwarded_raw() {
                     ReturnValue::F64(r) => {
                         println!("  the original returned {r}, adding 0.5");
                         Outcome::Return(ReturnValue::F64(r + 0.5))

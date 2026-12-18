@@ -102,9 +102,9 @@ fn calling_the_original_then_passing_through_runs_it_once() {
     let _serial = serial();
     let mut hook = unsafe {
         HookBuilder::at(add as *mut u8).typed_detour(|call: &Call, a: u64, _b: u64| {
-            let sum = call.call_original_as::<u64>();
+            let sum = call.call_original_forwarded::<u64>();
             // A second call returns the first result without running it again.
-            assert_eq!(call.call_original_as::<u64>(), sum);
+            assert_eq!(call.call_original_forwarded::<u64>(), sum);
             (a == 1).then_some(sum * 10)
         })
     }
@@ -139,7 +139,7 @@ fn an_f32_return_keeps_its_width() {
     let _serial = serial();
     let mut hook = unsafe {
         hooking::detour(halve as *mut u8, |call: &Call, x: f32| {
-            Some(call.call_original_as::<f32>() + x)
+            Some(call.call_original_forwarded::<f32>() + x)
         })
     }
     .unwrap();
