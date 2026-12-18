@@ -8,6 +8,7 @@ use crate::error::Result;
 #[cfg(target_arch = "x86_64")]
 use super::builder::SavedRegisterHook;
 use super::hook::Hook;
+use super::original::OriginalSlot;
 #[cfg(target_arch = "x86_64")]
 use super::typed::TypedDetour;
 
@@ -16,6 +17,12 @@ use super::typed::TypedDetour;
 /// soon as this returns: [`Hook::create`] followed by
 /// [`apply_hook`](Hook::apply_hook).
 ///
+/// `original`, usually an [`Original`](crate::Original) `static` the detour
+/// calls through, is set to the hook's original *before* the hook is applied:
+/// another thread can call `target` the moment the patch lands, and its detour
+/// then finds the original already set. If applying fails, it is cleared
+/// again. Pass `None` for a detour that never calls the original.
+///
 /// The returned hook is already applied, so there's no `apply_hook` to call.
 /// Disable it with `remove_hook` (and re-enable it with `apply_hook`), or
 /// [`guard`](crate::Guard::guard) it to remove it when the guard drops.
@@ -23,11 +30,17 @@ use super::typed::TypedDetour;
 /// [`Hook::create`].
 ///
 /// ```no_run
+/// use hooking::Original;
 /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
-/// extern "C" fn double_add(a: u64, b: u64) -> u64 {
-///     2 * (a + b)
+/// type AddFn = extern "C" fn(u64, u64) -> u64;
+/// static ADD: Original<AddFn> = Original::new();
+///
+/// extern "C" fn add_twice(a: u64, b: u64) -> u64 {
+///     let add = unsafe { ADD.get() };
+///     add(a, b) + add(a, b)
 /// }
-/// let mut hook = unsafe { hooking::detour_raw(add as *mut u8, double_add as *mut u8) }.unwrap();
+/// let mut hook =
+///     unsafe { hooking::detour_raw(add as *mut u8, add_twice as *mut u8, Some(&ADD)) }.unwrap();
 /// assert!(hook.is_applied()); // add(6, 7) now returns 26
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
@@ -36,16 +49,20 @@ use super::typed::TypedDetour;
 /// As for [`Hook::create`], and as for applying the hook
 /// ([`Hook::apply_hook`]): nothing else may patch the same bytes while it is
 /// applied.
-pub unsafe fn detour_raw(target: *mut u8, destination: *mut u8) -> Result<Hook<'static>> {
-    let mut hook = unsafe { Hook::create(target, destination)? };
-    unsafe { hook.apply_hook()? };
-    Ok(hook)
+pub unsafe fn detour_raw(
+    target: *mut u8,
+    destination: *mut u8,
+    original: Option<&dyn OriginalSlot>,
+) -> Result<Hook<'static>> {
+    let hook = unsafe { Hook::create(target, destination)? };
+    unsafe { apply_setting_original(hook, original) }
 }
 
 /// Hooks the exported function `symbol` — in `module`, or in any loaded module
 /// for `None` — with `destination`, a function of the same signature, and
 /// applies the hook: [`Hook::by_name`] followed by
-/// [`apply_hook`](Hook::apply_hook).
+/// [`apply_hook`](Hook::apply_hook). `original` is set before the hook is
+/// applied, as for [`detour_raw`].
 ///
 /// The returned hook is already applied, so there's no `apply_hook` to call.
 /// Disable it with `remove_hook` (and re-enable it with `apply_hook`), or
@@ -57,8 +74,10 @@ pub unsafe fn detour_raw(target: *mut u8, destination: *mut u8) -> Result<Hook<'
 /// extern "C" fn absolute_or_zero(n: i64) -> i64 {
 ///     n.max(0)
 /// }
-/// let mut hook =
-///     unsafe { hooking::detour_raw_by_name(None, c"labs", absolute_or_zero as *mut u8) }.unwrap();
+/// let mut hook = unsafe {
+///     hooking::detour_raw_by_name(None, c"labs", absolute_or_zero as *mut u8, None)
+/// }
+/// .unwrap();
 /// // labs(-5) now returns 0.
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
@@ -71,9 +90,26 @@ pub unsafe fn detour_raw_by_name(
     module: Option<&CStr>,
     symbol: &CStr,
     destination: *mut u8,
+    original: Option<&dyn OriginalSlot>,
 ) -> Result<Hook<'static>> {
-    let mut hook = unsafe { Hook::by_name(module, symbol, destination)? };
-    unsafe { hook.apply_hook()? };
+    let hook = unsafe { Hook::by_name(module, symbol, destination)? };
+    unsafe { apply_setting_original(hook, original) }
+}
+
+/// Set `original`, then apply `hook`; clear `original` again if that fails.
+unsafe fn apply_setting_original(
+    mut hook: Hook<'static>,
+    original: Option<&dyn OriginalSlot>,
+) -> Result<Hook<'static>> {
+    if let Some(original) = original {
+        original.set_original(hook.original_function().as_ptr());
+    }
+    if let Err(error) = unsafe { hook.apply_hook() } {
+        if let Some(original) = original {
+            original.set_original(core::ptr::null_mut());
+        }
+        return Err(error);
+    }
     Ok(hook)
 }
 

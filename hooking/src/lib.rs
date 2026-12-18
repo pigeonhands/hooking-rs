@@ -28,7 +28,8 @@
 //! - **Raw detours** — [`detour_raw`] (by address) / [`detour_raw_by_name`]
 //!   (by symbol), or [`Hook::create`] / [`Hook::by_name`], redirect the target
 //!   to a function whose signature matches it. `detour_raw` and
-//!   `detour_raw_by_name` return the hook already applied; the `Hook`
+//!   `detour_raw_by_name` return the hook already applied, after setting an
+//!   [`Original`] the detour calls the original through; the `Hook`
 //!   constructors leave applying it to you.
 //! - **Scoped hooks** — [`Guard::guard`] applies any hook and returns a
 //!   [`HookGuard`] that removes it when dropped.
@@ -92,14 +93,21 @@
 //! # Example — a detour with [`Hook`]
 //!
 //! [`detour_raw`] redirects a function to a same-signature detour and applies
-//! the hook; the original stays reachable through [`Hook::original_function`].
-//! [`Hook::create`] builds the same hook unapplied.
+//! the hook. The detour reaches the original through an [`Original`], which
+//! `detour_raw` sets before the patch lands, so even a call racing the install
+//! finds it. [`Hook::create`] builds the same hook unapplied.
 //!
 //! ```no_run
-//! use hooking::Hook;
+//! use hooking::{Hook, Original};
 //! # extern "C" fn target(a: u64) -> u64 { a }
-//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
-//! let mut hook = unsafe { hooking::detour_raw(target as *mut u8, detour as *mut u8) }.unwrap();
+//! static TARGET: Original<extern "C" fn(u64) -> u64> = Original::new();
+//!
+//! extern "C" fn detour(a: u64) -> u64 {
+//!     (unsafe { TARGET.get() })(a) + 1
+//! }
+//!
+//! let mut hook =
+//!     unsafe { hooking::detour_raw(target as *mut u8, detour as *mut u8, Some(&TARGET)) }.unwrap();
 //! // calls to `target` now run `detour`
 //! unsafe { hook.remove_hook().unwrap() };
 //!
@@ -215,7 +223,7 @@ cfg_select! {
 
 pub use hooks::{
     Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook, MiniHookData,
-    detour_raw, detour_raw_by_name,
+    Original, OriginalSlot, detour_raw, detour_raw_by_name,
 };
 
 #[cfg(target_arch = "x86_64")]

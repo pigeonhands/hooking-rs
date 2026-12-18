@@ -16,6 +16,7 @@ mod guard;
 mod hook;
 mod kind;
 mod mini;
+mod original;
 mod writer;
 
 #[cfg(target_arch = "x86_64")]
@@ -46,4 +47,5 @@ pub use self::guard::{Guard, HookGuard};
 pub use self::hook::{Hook, HookData};
 pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
+pub use self::original::{Original, OriginalSlot};
 pub use self::writer::HookWriter;

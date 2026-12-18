@@ -130,11 +130,21 @@ fn mismatched_hook_data_is_refused() {
 }
 
 /// `hooking::detour_raw` and `hooking::detour_raw_by_name`: a raw detour of the
-/// target's signature, applied before returning.
+/// target's signature, applied before returning, with its original set first.
 mod detour_raw {
-    use super::common::call;
+    use hooking::Original;
 
-    crate::hookable_functions!(target = 3);
+    use super::common::{BinaryFn, call};
+
+    crate::hookable_functions!(target = 3, calls_original = 4);
+
+    static ORIGINAL: Original<BinaryFn> = Original::new();
+    static NEVER_SET: Original<BinaryFn> = Original::new();
+
+    #[inline(never)]
+    extern "C" fn add_one_to_original(a: u64, b: u64) -> u64 {
+        (unsafe { ORIGINAL.get() })(a, b) + 1
+    }
 
     #[inline(never)]
     extern "C" fn sum_instead(a: u64, b: u64) -> u64 {
@@ -146,9 +156,10 @@ mod detour_raw {
         let expected = call(target::function, 3, 10);
         assert_ne!(expected, 13, "the detour must change the result");
 
-        let mut hook =
-            unsafe { hooking::detour_raw(target::function as *mut u8, sum_instead as *mut u8) }
-                .unwrap();
+        let mut hook = unsafe {
+            hooking::detour_raw(target::function as *mut u8, sum_instead as *mut u8, None)
+        }
+        .unwrap();
         assert!(hook.is_applied());
         assert_eq!(call(target::function, 3, 10), 13);
 
@@ -157,9 +168,41 @@ mod detour_raw {
     }
 
     #[test]
+    fn detour_raw_sets_the_original_the_detour_calls() {
+        let expected = call(calls_original::function, 3, 10);
+        assert!(unsafe { ORIGINAL.try_get() }.is_none());
+
+        let mut hook = unsafe {
+            hooking::detour_raw(
+                calls_original::function as *mut u8,
+                add_one_to_original as *mut u8,
+                Some(&ORIGINAL),
+            )
+        }
+        .unwrap();
+        assert_eq!(ORIGINAL.as_ptr(), hook.original_function().as_ptr());
+        assert_eq!(call(calls_original::function, 3, 10), expected + 1);
+        // The original runs the unhooked code from outside the detour too.
+        assert_eq!((unsafe { ORIGINAL.get() })(3, 10), expected);
+
+        unsafe { hook.remove_hook().unwrap() };
+        assert_eq!(call(calls_original::function, 3, 10), expected);
+    }
+
+    #[test]
     fn detour_raw_refuses_a_null_target() {
-        let result = unsafe { hooking::detour_raw(std::ptr::null_mut(), sum_instead as *mut u8) };
+        let result = unsafe {
+            hooking::detour_raw(
+                std::ptr::null_mut(),
+                sum_instead as *mut u8,
+                Some(&NEVER_SET),
+            )
+        };
         assert!(result.is_err());
+        assert!(
+            unsafe { NEVER_SET.try_get() }.is_none(),
+            "a failed hook sets no original"
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -171,7 +214,7 @@ mod detour_raw {
 
         let labs = std::hint::black_box(libc::labs as unsafe extern "C" fn(i64) -> i64);
         let mut hook = unsafe {
-            hooking::detour_raw_by_name(None, c"labs", fifty_five_for_minus_five as *mut u8)
+            hooking::detour_raw_by_name(None, c"labs", fifty_five_for_minus_five as *mut u8, None)
         }
         .unwrap();
         assert!(hook.is_applied());
