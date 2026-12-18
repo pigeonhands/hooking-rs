@@ -23,6 +23,8 @@ mod call;
 mod save_registers;
 #[cfg(target_arch = "x86_64")]
 mod signature;
+#[cfg(target_arch = "x86_64")]
+mod typed;
 
 #[cfg(target_arch = "x86_64")]
 pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
@@ -30,6 +32,10 @@ pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 pub use self::save_registers::*;
 #[cfg(target_arch = "x86_64")]
 pub use self::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
+#[cfg(target_arch = "x86_64")]
+pub use self::typed::{
+    ArgsOnly, HookArg, HookReturn, TypedDetour, WithCall, detour, detour_by_name,
+};
 
 pub use self::builder::HookBuilder;
 #[cfg(target_arch = "x86_64")]

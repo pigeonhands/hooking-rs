@@ -49,6 +49,12 @@ pub enum HookingError {
     #[error("Tried to enable hook that is not hooked.")]
     NotHooked,
 
+    /// A typed detour's signature passes an argument on the stack, where the
+    /// detour can't read it.
+    #[cfg(target_arch = "x86_64")]
+    #[error("unsupported hook signature: {0}")]
+    Signature(crate::hooks::ArgError),
+
     /// Placing or assembling code with [`stubbing`] failed in a way that is
     /// neither a memory nor an assembly error.
     #[error(transparent)]

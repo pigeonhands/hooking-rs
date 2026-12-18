@@ -61,8 +61,11 @@ impl Target<'_> {
 /// Pick a target with [`at`](Self::at) / [`by_name`](Self::by_name), optionally
 /// a custom [`writer`](Self::with_writer), then a terminal that chooses the
 /// detour kind: [`detour`](Self::detour) (a raw destination), or — on x86-64 —
-/// [`save_registers`](Self::save_registers) (a raw signature-agnostic dispatch)
-/// or [`save_registers_fn`](Self::save_registers_fn) (a Rust closure).
+/// [`typed_detour`](Self::typed_detour) (a closure whose types are the
+/// signature), [`save_registers_call`](Self::save_registers_call) (a closure
+/// over a runtime [`Signature`]), [`save_registers_fn`](Self::save_registers_fn)
+/// (a closure over the raw registers) or [`save_registers`](Self::save_registers)
+/// (a raw signature-agnostic dispatch).
 ///
 /// ```no_run
 /// # use core::ffi::CStr;

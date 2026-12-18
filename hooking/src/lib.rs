@@ -10,6 +10,14 @@
 //!
 //! # Ways to hook
 //!
+//! From the most convenient to the lowest level:
+//!
+//! - **Typed detours** (x86-64) — [`detour`] / [`detour_by_name`] (or
+//!   [`HookBuilder::typed_detour`]) take a closure whose parameter and return
+//!   types are the hooked function's signature: `|a: u64, b: u64| Some(a + b)`.
+//!   `Some` overrides the return, `None` lets the original run, and an optional
+//!   leading `call: &`[`Call`] runs the original or rewrites an argument. See
+//!   [`TypedDetour`].
 //! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
 //! - **[`Hook`]** — [`Hook::create`] (by address) or [`Hook::by_name`] (by
@@ -19,18 +27,50 @@
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
 //!   ([`at`](HookBuilder::at) / [`by_name`](HookBuilder::by_name)), then a
 //!   detour.
+//! - **Signature-aware hooks** (x86-64) — [`HookBuilder::save_registers_call`]
+//!   takes a [`Signature`] (each argument's [`ArgClass`] and the
+//!   [`ReturnClass`]), which places every argument in its register by the
+//!   platform's calling convention. The detour gets a [`Call`] — typed
+//!   arguments by position, and [`Call::call_original`], which runs the
+//!   original at most once — and returns an [`Outcome`]. Typed detours are
+//!   built on this; use it when the signature is only known at runtime.
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
 //!   dispatch that returns a [`DispatchResult`] (pass through, or override the
 //!   return). The detour can be a raw function ([`HookBuilder::save_registers`])
 //!   or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
 //!   its own dispatch — no global state.
-//! - **Signature-aware hooks** (x86-64) — [`HookBuilder::save_registers_call`]
-//!   takes a [`Signature`] (each argument's [`ArgClass`] and the
-//!   [`ReturnClass`]), which places every argument in its register by the
-//!   platform's calling convention. The detour gets a [`Call`] — typed
-//!   arguments by position, and [`Call::call_original`], which runs the
-//!   original at most once — and returns an [`Outcome`].
+//!
+//! # Example — a typed detour
+//!
+//! ```
+//! # #[cfg(target_arch = "x86_64")] {
+//! use hooking::Call;
+//!
+//! #[inline(never)]
+//! extern "C" fn add(a: u64, b: u64) -> u64 {
+//!     std::hint::black_box(a) + b
+//! }
+//! let call = std::hint::black_box(add as extern "C" fn(u64, u64) -> u64);
+//!
+//! // Arguments only: Some(value) returns it, None lets the original run.
+//! let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! assert_eq!(call(6, 7), 42);
+//!
+//! // With the call: run the original once, and keep or change its result.
+//! unsafe {
+//!     hook.set_typed_detour(|call: &Call, _a: u64, _b: u64| -> Option<u64> {
+//!         let sum = call.call_original_as::<u64>();
+//!         if sum > 10 { Some(10) } else { None }
+//!     })
+//! }
+//! .unwrap();
+//! assert_eq!(call(6, 7), 10);
+//! assert_eq!(call(2, 3), 5);
+//! unsafe { hook.remove_hook().unwrap() };
+//! # }
+//! ```
 //!
 //! # Example — a detour with [`Hook`]
 //!
@@ -157,9 +197,10 @@ pub use hooks::{
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
-    ArgClass, ArgError, ArgSlot, ArgValue, Call, CallResult, Dispatch, DispatchResult, Outcome,
-    ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs, SavedRegsDispatch, Signature,
-    call_with_saved_regs,
+    ArgClass, ArgError, ArgSlot, ArgValue, ArgsOnly, Call, CallResult, Dispatch, DispatchResult,
+    HookArg, HookReturn, Outcome, ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs,
+    SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs, detour,
+    detour_by_name,
 };
 
 #[cfg(target_arch = "x86_64")]
