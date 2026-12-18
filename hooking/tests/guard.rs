@@ -104,3 +104,25 @@ fn a_guarded_closure_hook_is_removed_and_frees_its_closure() {
     // Removed before it was dropped, so the closure was freed, not leaked.
     assert_eq!(std::sync::Arc::strong_count(&captured), 1);
 }
+
+/// The guard derefs mutably to its hook, so a guarded hook's detour can be
+/// swapped while it is live.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_guarded_hook_is_reachable_mutably() {
+    use hooking::{ArgClass, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
+    let _serial = serial();
+    let sig = || Signature::new([ArgClass::Int], ReturnClass::Int);
+    let mut guard = unsafe {
+        HookBuilder::at(target as *mut u8)
+            .save_registers_call(sig(), |_| Outcome::Return(ReturnValue::Int(7)))
+            .unwrap()
+            .guard()
+    }
+    .unwrap();
+    assert_eq!(call(1), 7);
+    unsafe { guard.set_call_detour(sig(), |_| Outcome::Return(ReturnValue::Int(8))) }.unwrap();
+    assert_eq!(call(1), 8);
+    drop(guard);
+    assert_eq!(call(1), 1);
+}

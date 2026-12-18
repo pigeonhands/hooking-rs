@@ -55,9 +55,12 @@ type Remove<H> = unsafe fn(&mut H) -> Result<()>;
 
 /// An applied hook, removed when the guard is dropped.
 ///
-/// Made by [`Guard::guard`]. It derefs to the hook. [`into_inner`](Self::into_inner) takes the hook back
-/// still applied, so it is no longer removed on drop; [`remove`](Self::remove)
-/// removes it now and reports an error, which dropping can't.
+/// Made by [`Guard::guard`]. It derefs, and derefs mutably, to the hook,
+/// so the hook's own methods work through it (such as swapping a
+/// [`SavedRegisterHook`](super::SavedRegisterHook)'s detour while guarded).
+/// [`into_inner`](Self::into_inner) takes the hook back still applied, so it
+/// is no longer removed on drop; [`remove`](Self::remove) removes it now and
+/// reports an error, which dropping can't.
 ///
 /// Dropping the guard removes the hook, then drops it. If removal fails the
 /// error is ignored and the hook is dropped still applied, as dropping an
@@ -68,11 +71,39 @@ pub struct HookGuard<H> {
 }
 
 impl<H> HookGuard<H> {
-    /// Applies `hook` with `apply`, guarding it for `remove`.
+    /// Applies `hook` with `apply` and guards it: dropping the guard runs
+    /// `remove`. [`Guard::guard`] is this with the hook's own `apply_hook` and
+    /// `remove_hook`; call it directly to guard a value that holds a hook, such
+    /// as a shared handle to one.
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    /// use hooking::{Hook, HookGuard};
+    /// #[inline(never)]
+    /// extern "C" fn target(a: u64) -> u64 { std::hint::black_box(a) }
+    /// extern "C" fn detour(a: u64) -> u64 { a + 1 }
+    /// let call = std::hint::black_box(target as extern "C" fn(u64) -> u64);
+    ///
+    /// let shared = Arc::new(Mutex::new(
+    ///     unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap(),
+    /// ));
+    /// let guard = unsafe {
+    ///     HookGuard::apply_with(
+    ///         shared.clone(),
+    ///         |h| h.lock().unwrap().apply_hook(),
+    ///         |h| h.lock().unwrap().remove_hook(),
+    ///     )
+    /// }
+    /// .unwrap();
+    /// assert_eq!(call(1), 2);
+    /// drop(guard);
+    /// assert_eq!(call(1), 1);
+    /// assert!(!shared.lock().unwrap().is_applied());
+    /// ```
     ///
     /// # Safety
-    /// As for the hook's `apply_hook` and `remove_hook`.
-    pub(super) unsafe fn apply_with(
+    /// As for applying and removing the hook `apply` and `remove` act on.
+    pub unsafe fn apply_with(
         mut hook: H,
         apply: unsafe fn(&mut H) -> Result<()>,
         remove: Remove<H>,
