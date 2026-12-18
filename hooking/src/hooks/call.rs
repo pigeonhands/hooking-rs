@@ -78,7 +78,15 @@ impl ReturnValue {
         }
     }
 
-    fn from_call_result(result: &CallResult, class: ReturnClass) -> Self {
+    /// What a [`call_with_saved_regs`] call returned, read as `class`.
+    ///
+    /// ```
+    /// use hooking::{CallResult, ReturnClass, ReturnValue};
+    /// let raw = CallResult { int_val: 7, float_val: f64::from_bits(1.5f32.to_bits() as u64) };
+    /// assert_eq!(ReturnValue::from_call_result(&raw, ReturnClass::Int), ReturnValue::Int(7));
+    /// assert_eq!(ReturnValue::from_call_result(&raw, ReturnClass::F32), ReturnValue::F32(1.5));
+    /// ```
+    pub fn from_call_result(result: &CallResult, class: ReturnClass) -> Self {
         match class {
             ReturnClass::Void => ReturnValue::Void,
             ReturnClass::Int => ReturnValue::Int(result.int_val),
