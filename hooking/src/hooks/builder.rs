@@ -21,9 +21,13 @@ use super::hook::Hook;
 use super::writer::HookWriter;
 
 #[cfg(target_arch = "x86_64")]
+use super::call::{Call, Outcome, call_detour};
+#[cfg(target_arch = "x86_64")]
 use super::save_registers::{
     DispatchResult, SaveRegsEntry, SavedRegs, SavedRegsDispatch, raw_entry,
 };
+#[cfg(target_arch = "x86_64")]
+use super::signature::Signature;
 #[cfg(target_arch = "x86_64")]
 use crate::arena::CodeArena;
 #[cfg(target_arch = "x86_64")]
@@ -186,6 +190,38 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
             }
         }
     }
+
+    /// Install a save-registers hook whose detour reads the call through
+    /// `signature`: it gets a [`Call`] (typed arguments, the original run at
+    /// most once) and returns an [`Outcome`], which is turned into the
+    /// [`DispatchResult`] by the return class. The hook owns the closure, as
+    /// with [`save_registers_fn`](Self::save_registers_fn).
+    ///
+    /// ```no_run
+    /// use hooking::{ArgClass, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
+    /// # #[inline(never)] extern "C" fn target(a: u64) -> f64 { a as f64 }
+    /// let sig = Signature::new([ArgClass::Int], ReturnClass::F64);
+    /// let hook = unsafe {
+    ///     HookBuilder::at(target as *mut u8)
+    ///         .save_registers_call(sig, |_| Outcome::Return(ReturnValue::F64(0.5)))
+    /// }
+    /// .unwrap();
+    /// ```
+    ///
+    /// # Safety
+    /// The target must point to the start of a function, and `signature` must
+    /// describe it.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn save_registers_call<F>(
+        self,
+        signature: Signature,
+        detour: F,
+    ) -> Result<SavedRegisterHook<'w>>
+    where
+        F: Fn(&Call) -> Outcome + Send + Sync + 'static,
+    {
+        unsafe { self.save_registers_fn(call_detour(signature, detour)) }
+    }
 }
 
 /// The saved argument registers of one hooked call, handed to a closure detour.
@@ -310,6 +346,21 @@ impl<'a> SavedRegisterHook<'a> {
         unsafe { self.write_context([raw_entry as SaveRegsEntry as usize, dispatch as usize])? };
         self.free_detour();
         Ok(())
+    }
+
+    /// Replace the detour with a [`Call`] detour reading calls through
+    /// `signature`, as [`HookBuilder::save_registers_call`] installs. The hook
+    /// owns it, freeing any previously owned closure; takes effect on the next
+    /// call.
+    ///
+    /// # Safety
+    /// `signature` must describe the hooked function, and the function must not
+    /// be called concurrently during the swap.
+    pub unsafe fn set_call_detour<F>(&mut self, signature: Signature, detour: F) -> Result<()>
+    where
+        F: Fn(&Call) -> Outcome + Send + Sync + 'static,
+    {
+        unsafe { self.set_detour(call_detour(signature, detour)) }
     }
 
     /// Replace the detour with a Rust closure, which this hook now owns, freeing

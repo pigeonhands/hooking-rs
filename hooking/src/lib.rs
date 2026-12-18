@@ -23,6 +23,12 @@
 //!   return). The detour can be a raw function ([`HookBuilder::save_registers`])
 //!   or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
 //!   its own dispatch — no global state.
+//! - **Signature-aware hooks** (x86-64) — [`HookBuilder::save_registers_call`]
+//!   takes a [`Signature`] (each argument's [`ArgClass`] and the
+//!   [`ReturnClass`]), which places every argument in its register by the
+//!   platform's calling convention. The detour gets a [`Call`] — typed
+//!   arguments by position, and [`Call::call_original`], which runs the
+//!   original at most once — and returns an [`Outcome`].
 //!
 //! # Example — a detour with [`Hook`]
 //!
@@ -59,6 +65,39 @@
 //! # }
 //! ```
 //!
+//! # Example — a detour through a signature
+//!
+//! The same kind of hook, but reading the call through a [`Signature`]:
+//! arguments come typed and by position on either platform, and a float
+//! return goes back in `xmm0`.
+//!
+//! ```
+//! # #[cfg(target_arch = "x86_64")] {
+//! use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
+//!
+//! #[inline(never)]
+//! extern "C" fn scale(x: u64, factor: f64) -> f64 {
+//!     std::hint::black_box(x) as f64 * factor
+//! }
+//!
+//! let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
+//! let mut hook = unsafe {
+//!     HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| {
+//!         call.set_arg(1, ArgValue::F64(10.0)).unwrap(); // rewrite `factor`
+//!         match call.call_original() {
+//!             ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
+//!             _ => Outcome::Passthrough,
+//!         }
+//!     })
+//! }
+//! .unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! let call = std::hint::black_box(scale as extern "C" fn(u64, f64) -> f64);
+//! assert_eq!(call(3, 2.0), 30.5);
+//! unsafe { hook.remove_hook().unwrap() };
+//! # }
+//! ```
+//!
 //! The `examples/` directory covers the rest: the attribute macros, calling the
 //! original, argument rewriting, mini hooks, and custom arenas.
 //!
@@ -66,6 +105,8 @@
 //!
 //! - `macros` (default) — the `#[hook]` / `#[mini_hook]` attribute macros.
 //! - `reflect` — derive `facet::Facet` on [`DispatchResult`] / [`CallResult`]
+//!   and the signature-aware hook's [`ArgClass`] / [`ReturnClass`] /
+//!   [`ArgValue`] / [`ReturnValue`] / [`Outcome`],
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
 //!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
 //!   `reflect` feature, for the types re-exported from it.
@@ -112,8 +153,9 @@ pub use hooks::{Hook, HookBuilder, HookData, HookKind, HookWriter, MiniHook, Min
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
-    ArgClass, ArgSlot, CallResult, Dispatch, DispatchResult, ReturnClass, SavedRegisterHook,
-    SavedRegs, SavedRegsDispatch, Signature, call_with_saved_regs,
+    ArgClass, ArgError, ArgSlot, ArgValue, Call, CallResult, Dispatch, DispatchResult, Outcome,
+    ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs, SavedRegsDispatch, Signature,
+    call_with_saved_regs,
 };
 
 #[cfg(target_arch = "x86_64")]

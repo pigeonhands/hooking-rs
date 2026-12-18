@@ -17,10 +17,14 @@ mod mini;
 mod writer;
 
 #[cfg(target_arch = "x86_64")]
+mod call;
+#[cfg(target_arch = "x86_64")]
 mod save_registers;
 #[cfg(target_arch = "x86_64")]
 mod signature;
 
+#[cfg(target_arch = "x86_64")]
+pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 #[cfg(target_arch = "x86_64")]

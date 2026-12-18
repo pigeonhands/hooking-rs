@@ -28,7 +28,8 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
 - **Save-registers hooks** (x86_64): hook a function *without knowing its signature* — the trampoline saves the argument registers and calls your dispatch, which reads/rewrites them and returns a `DispatchResult`. The detour is a raw function or a Rust closure (`HookBuilder::save_registers_fn`), and each hook carries its own dispatch (no global state).
-- **`HookBuilder`**: a fluent front-end — pick a target (`at` / `by_name`), then a detour (`detour`, `save_registers`, or `save_registers_fn`).
+- **Signature-aware hooks** (x86_64): give a save-registers hook a `Signature` (each argument's class and the return class) with `HookBuilder::save_registers_call`. The detour gets a `Call` — arguments by position, typed, in the right register for the platform, and the original run at most once — and returns an `Outcome`: pass through, or return a value (an int or pointer in `rax`, a float in `xmm0`).
+- **`HookBuilder`**: a fluent front-end — pick a target (`at` / `by_name`), then a detour (`detour`, `save_registers`, `save_registers_fn` or `save_registers_call`).
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
 ## Quick start
@@ -160,6 +161,41 @@ extern "C" fn dispatch(
 let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch)? };
 ```
 
+### Hook through a signature (x86_64)
+
+A `Signature` says what the saved registers hold, so arguments are read by position and typed,
+on either platform. `call_original` runs the original at most once: passing through after it
+returns that result rather than running it again.
+
+```rust
+use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
+
+// scale(u64 x, double factor) -> double
+let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
+let mut hook = unsafe {
+    HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| match call.arg(0) {
+        // Return a value of our own, without running the original.
+        Some(ArgValue::Int(0)) => Outcome::Return(ReturnValue::F64(-1.0)),
+        // Rewrite an argument, then let the original run.
+        Some(ArgValue::Int(13)) => {
+            call.set_arg(0, ArgValue::Int(12)).unwrap();
+            Outcome::Passthrough
+        }
+        // Run the original and change what it returned.
+        _ => match call.call_original() {
+            ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
+            _ => Outcome::Passthrough,
+        },
+    })?
+};
+unsafe { hook.apply_hook()? };
+```
+
+`ArgClass` is `Int`, `Ptr`, `F32`, `F64` or `IntPair` (a 16-byte value such as .NET's `Decimal`:
+two registers on linux, a pointer to a copy on windows); `ReturnClass` is `Void`, `Int`, `Ptr`,
+`F32` or `F64`. A consumer that runs its own dispatch can build a `Call` with
+`Call::from_saved_regs`.
+
 ## How it works
 
 Applying a hook writes a jump over the start of the target: a 5 byte `jmp rel32`, or a 14
@@ -225,6 +261,8 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
+| `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
+| `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original` run once, float and pointer returns |
 
 ## Testing the Windows build on linux
 

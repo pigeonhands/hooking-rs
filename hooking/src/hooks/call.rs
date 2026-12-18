@@ -1,0 +1,309 @@
+//! Signature-aware save-registers detours: the detour gets a [`Call`] with
+//! typed arguments and a once-only call of the original, and returns an
+//! [`Outcome`] that this module turns into the trampoline's
+//! [`DispatchResult`] by the return class.
+//!
+//! ```no_run
+//! use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
+//! # #[inline(never)] extern "C" fn scale(a: u64, x: f32) -> f32 { a as f32 * x }
+//! let sig = Signature::new([ArgClass::Int, ArgClass::F32], ReturnClass::F32);
+//! let mut hook = unsafe {
+//!     HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| {
+//!         if let Some(ArgValue::F32(x)) = call.arg(1) {
+//!             call.set_arg(1, ArgValue::F32(x * 2.0)).unwrap(); // double x
+//!         }
+//!         match call.call_original() {
+//!             ReturnValue::F32(r) => Outcome::Return(ReturnValue::F32(r + 1.0)),
+//!             _ => Outcome::Passthrough,
+//!         }
+//!     })
+//! }
+//! .unwrap();
+//! unsafe { hook.apply_hook().unwrap() };
+//! ```
+
+use std::cell::Cell;
+
+use super::builder::Dispatch;
+use super::save_registers::{CallResult, DispatchResult, SavedRegs, call_with_saved_regs};
+use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
+
+/// One argument's value, in its [`ArgClass`].
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[repr(C, u8)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ArgValue {
+    /// An [`ArgClass::Int`] register, all 64 bits.
+    Int(u64),
+    /// An [`ArgClass::Ptr`] register.
+    Ptr(usize),
+    /// An [`ArgClass::F32`] register's low 32 bits.
+    F32(f32),
+    /// An [`ArgClass::F64`] register's low 64 bits.
+    F64(f64),
+    /// An [`ArgClass::IntPair`]'s 16 bytes, as two little-endian halves.
+    IntPair([u64; 2]),
+}
+
+/// A function's return value, in its [`ReturnClass`].
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[repr(C, u8)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReturnValue {
+    /// No value.
+    Void,
+    /// `rax`.
+    Int(u64),
+    /// `rax`, as a pointer.
+    Ptr(usize),
+    /// The low 32 bits of `xmm0`.
+    F32(f32),
+    /// `xmm0`.
+    F64(f64),
+}
+
+impl ReturnValue {
+    /// The [`DispatchResult`] that makes the hooked call return this value.
+    pub fn into_dispatch(self) -> DispatchResult {
+        match self {
+            ReturnValue::Void => DispatchResult::OverrideInt(0),
+            ReturnValue::Int(n) => DispatchResult::OverrideInt(n),
+            ReturnValue::Ptr(p) => DispatchResult::OverrideInt(p as u64),
+            // The trampoline moves the payload's bits into xmm0 unchanged, and
+            // an f32 caller reads only the low 32 of them.
+            ReturnValue::F32(f) => {
+                DispatchResult::OverrideFloat(f64::from_bits(f.to_bits() as u64))
+            }
+            ReturnValue::F64(f) => DispatchResult::OverrideFloat(f),
+        }
+    }
+
+    fn from_call_result(result: &CallResult, class: ReturnClass) -> Self {
+        match class {
+            ReturnClass::Void => ReturnValue::Void,
+            ReturnClass::Int => ReturnValue::Int(result.int_val),
+            ReturnClass::Ptr => ReturnValue::Ptr(result.int_val as usize),
+            ReturnClass::F32 => ReturnValue::F32(f32::from_bits(result.float_val.to_bits() as u32)),
+            ReturnClass::F64 => ReturnValue::F64(result.float_val),
+        }
+    }
+}
+
+/// What a [`Call`] detour decides.
+#[cfg_attr(feature = "reflect", derive(facet::Facet))]
+#[repr(C, u8)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Outcome {
+    /// Let the original run with the current arguments. If the detour already
+    /// ran it with [`Call::call_original`], return that result instead: the
+    /// original never runs twice for one call.
+    Passthrough,
+    /// Return this value without running the original (again).
+    Return(ReturnValue),
+}
+
+impl Outcome {
+    /// The [`DispatchResult`] for this outcome of `call`.
+    pub fn into_dispatch(self, call: &Call<'_>) -> DispatchResult {
+        match (self, call.result.get()) {
+            (Outcome::Passthrough, None) => DispatchResult::Passthrough,
+            (Outcome::Passthrough, Some(returned)) => returned.into_dispatch(),
+            (Outcome::Return(value), _) => value.into_dispatch(),
+        }
+    }
+}
+
+/// Why [`Call::set_arg`] couldn't write an argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgError {
+    /// The signature has fewer arguments.
+    OutOfRange {
+        /// The argument asked for.
+        index: usize,
+        /// How many arguments the signature has.
+        count: usize,
+    },
+    /// The argument is passed on the stack, which isn't saved.
+    OnStack {
+        /// The argument asked for.
+        index: usize,
+    },
+    /// The value doesn't fit the argument's class (an int into an SSE register).
+    Mismatch {
+        /// The argument asked for.
+        index: usize,
+        /// The class the signature gives it.
+        class: ArgClass,
+    },
+}
+
+impl std::fmt::Display for ArgError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ArgError::OutOfRange { index, count } => {
+                write!(f, "argument {index} is out of range ({count} arguments)")
+            }
+            ArgError::OnStack { index } => {
+                write!(
+                    f,
+                    "argument {index} is passed on the stack, which isn't saved"
+                )
+            }
+            ArgError::Mismatch { index, class } => {
+                write!(
+                    f,
+                    "the value doesn't fit argument {index}'s class ({class:?})"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for ArgError {}
+
+/// One call of a hooked function, as a [`Signature`] describes it: read and
+/// rewrite its arguments, and run the original at most once.
+pub struct Call<'a> {
+    original: usize,
+    regs: &'a SavedRegs,
+    signature: &'a Signature,
+    result: Cell<Option<ReturnValue>>,
+}
+
+impl<'a> Call<'a> {
+    /// A call of the hooked function whose original stub is `original`, its
+    /// arguments in `regs`.
+    ///
+    /// # Safety
+    /// `original` and `regs` must be those of a save-registers dispatch that
+    /// is still running, and `signature` must describe the hooked function.
+    pub unsafe fn from_saved_regs(
+        original: usize,
+        regs: &'a SavedRegs,
+        signature: &'a Signature,
+    ) -> Self {
+        Self {
+            original,
+            regs,
+            signature,
+            result: Cell::new(None),
+        }
+    }
+
+    /// The original-function stub address.
+    pub fn original(&self) -> usize {
+        self.original
+    }
+
+    /// The saved registers, for anything the signature doesn't cover.
+    pub fn regs(&self) -> &SavedRegs {
+        self.regs
+    }
+
+    /// The signature this call is read by.
+    pub fn signature(&self) -> &Signature {
+        self.signature
+    }
+
+    /// Argument `index`, in the variant its class gives; `None` when out of
+    /// range or passed on the stack.
+    pub fn arg(&self, index: usize) -> Option<ArgValue> {
+        let class = *self.signature.args().get(index)?;
+        let regs = self.regs;
+        Some(match self.signature.slots()[index] {
+            ArgSlot::Int(n) if class == ArgClass::Ptr => ArgValue::Ptr(regs.read_int(n) as usize),
+            ArgSlot::Int(n) => ArgValue::Int(regs.read_int(n)),
+            ArgSlot::Sse(n) if class == ArgClass::F32 => ArgValue::F32(regs.read_f32(n)),
+            ArgSlot::Sse(n) => ArgValue::F64(regs.read_f64(n)),
+            ArgSlot::IntPair(n) => ArgValue::IntPair([regs.read_int(n), regs.read_int(n + 1)]),
+            ArgSlot::IntPairByRef(n) => {
+                let copy = regs.read_int(n) as *const [u64; 2];
+                // The caller's copy, which it passes for exactly this call.
+                ArgValue::IntPair(unsafe { copy.read_unaligned() })
+            }
+            ArgSlot::Stack => return None,
+        })
+    }
+
+    /// Every argument, `None` for those on the stack.
+    pub fn args(&self) -> Vec<Option<ArgValue>> {
+        (0..self.signature.args().len())
+            .map(|i| self.arg(i))
+            .collect()
+    }
+
+    /// Rewrite argument `index` before the original runs. `Int` and `Ptr` fit
+    /// either integer class (it is the same register); `F32` and `F64` are
+    /// converted to the float class the signature declares.
+    pub fn set_arg(&self, index: usize, value: ArgValue) -> Result<(), ArgError> {
+        let count = self.signature.args().len();
+        let class = *self
+            .signature
+            .args()
+            .get(index)
+            .ok_or(ArgError::OutOfRange { index, count })?;
+        let regs = self.regs;
+        let mismatch = ArgError::Mismatch { index, class };
+        match (self.signature.slots()[index], value) {
+            (ArgSlot::Stack, _) => return Err(ArgError::OnStack { index }),
+            (ArgSlot::Int(n), ArgValue::Int(v)) => regs.write_int(n, v),
+            (ArgSlot::Int(n), ArgValue::Ptr(p)) => regs.write_int(n, p as u64),
+            (ArgSlot::Sse(n), ArgValue::F32(f)) if class == ArgClass::F32 => regs.write_f32(n, f),
+            (ArgSlot::Sse(n), ArgValue::F64(d)) if class == ArgClass::F32 => {
+                regs.write_f32(n, d as f32)
+            }
+            (ArgSlot::Sse(n), ArgValue::F64(d)) => regs.write_f64(n, d),
+            (ArgSlot::Sse(n), ArgValue::F32(f)) => regs.write_f64(n, f as f64),
+            (ArgSlot::IntPair(n), ArgValue::IntPair([lo, hi])) => {
+                regs.write_int(n, lo);
+                regs.write_int(n + 1, hi);
+            }
+            (ArgSlot::IntPairByRef(n), ArgValue::IntPair(pair)) => {
+                let copy = regs.read_int(n) as *mut [u64; 2];
+                unsafe { copy.write_unaligned(pair) }
+            }
+            (
+                ArgSlot::Int(_) | ArgSlot::Sse(_) | ArgSlot::IntPair(_) | ArgSlot::IntPairByRef(_),
+                ArgValue::Int(_)
+                | ArgValue::Ptr(_)
+                | ArgValue::F32(_)
+                | ArgValue::F64(_)
+                | ArgValue::IntPair(_),
+            ) => return Err(mismatch),
+        }
+        Ok(())
+    }
+
+    /// Run the original with the current arguments and return its result.
+    /// It runs once per call: later calls return the same result.
+    pub fn call_original(&self) -> ReturnValue {
+        if let Some(returned) = self.result.get() {
+            return returned;
+        }
+        let raw =
+            unsafe { call_with_saved_regs(self.original, self.regs.int_regs, self.regs.sse_regs) };
+        let returned = ReturnValue::from_call_result(&raw, self.signature.return_class());
+        self.result.set(Some(returned));
+        returned
+    }
+
+    /// Whether [`call_original`](Self::call_original) has run.
+    pub fn called_original(&self) -> bool {
+        self.result.get().is_some()
+    }
+}
+
+/// Wraps a [`Call`] detour as the [`Dispatch`] closure the hook runs.
+pub(super) fn call_detour<F>(
+    signature: Signature,
+    detour: F,
+) -> impl Fn(Dispatch) -> DispatchResult + Send + Sync + 'static
+where
+    F: Fn(&Call) -> Outcome + Send + Sync + 'static,
+{
+    move |dispatch: Dispatch| {
+        // The dispatch is running, and `signature` is the hook's own.
+        let call = unsafe { Call::from_saved_regs(dispatch.original, dispatch.regs, &signature) };
+        detour(&call).into_dispatch(&call)
+    }
+}

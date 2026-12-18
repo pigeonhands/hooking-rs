@@ -12,6 +12,11 @@ fn types_are_reflected() {
     {
         assert_facet::<hooking::DispatchResult>();
         assert_facet::<hooking::CallResult>();
+        assert_facet::<hooking::ArgClass>();
+        assert_facet::<hooking::ReturnClass>();
+        assert_facet::<hooking::ArgValue>();
+        assert_facet::<hooking::ReturnValue>();
+        assert_facet::<hooking::Outcome>();
     }
     assert_facet::<hooking::mem::Protection>();
 }
@@ -23,7 +28,18 @@ fn roots_are_exposed() {
         .map(|shape| shape.type_identifier)
         .collect();
     #[cfg(target_arch = "x86_64")]
-    assert_eq!(names, ["DispatchResult", "CallResult"]);
+    assert_eq!(
+        names,
+        [
+            "DispatchResult",
+            "CallResult",
+            "ArgClass",
+            "ReturnClass",
+            "ArgValue",
+            "ReturnValue",
+            "Outcome"
+        ]
+    );
     #[cfg(target_arch = "x86")]
     assert!(names.is_empty());
 }
