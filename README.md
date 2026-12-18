@@ -21,19 +21,66 @@ Function hooking in rust
 
 A library for hooking and intercepting functions in rust for windows and linux, on x86_64 and x86.
 
-- **Hook by name or address**: `Hook::by_name` finds a symbol in a loaded module, `Hook::create` takes a function pointer.
-- **Call the original**: the overwritten instructions are relocated, so the original function still works while hooked.
+The APIs below go from the most convenient to the lowest level:
+
+- **Typed detours** (x86_64): `hooking::detour(target, |a: u64, b: u64| Some(a + b))` and `hooking::detour_by_name(None, c"strlen", ...)` hook with a closure whose parameter and return types *are* the hooked function's signature. Arguments arrive as Rust values; return `Some(value)` to override the return or `None` to let the original run. An optional leading `call: &Call` parameter runs the original (at most once) or rewrites an argument. `HookBuilder::typed_detour` is the same on the builder.
 - **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
-- **`original_function_ptr`** (x86_64): a hook can get its original function from registers, with no global state.
+- **Scoped hooks**: `hook.guard()` (the `Guard` trait, for every kind of hook) applies a hook and returns a `HookGuard` that removes it when dropped; `unguard()` keeps it applied.
+- **Hook by name or address**: `Hook::by_name` finds a symbol in a loaded module, `Hook::create` takes a function pointer, and the detour is a function with the target's signature.
+- **Call the original**: the overwritten instructions are relocated, so the original function still works while hooked. On x86_64, `original_function_ptr` gets it from registers, with no global state.
+- **`HookBuilder`**: a fluent front-end: pick a target (`at` / `by_name` / `in_module`), then a detour (`typed_detour`, `detour`, `save_registers_call`, `save_registers_fn` or `save_registers`).
+- **Signature-aware hooks** (x86_64): give a hook a `Signature` built at runtime (each argument's class and the return class) with `HookBuilder::save_registers_call`. The detour gets a `Call` (arguments by position, typed, in the right register for the platform, the original run at most once) and returns an `Outcome`. This is what typed detours are built on; use it when the signature is only known at runtime.
+- **Save-registers hooks** (x86_64): hook a function *without knowing its signature*: the trampoline saves the argument registers and calls your dispatch, which reads/rewrites them and returns a `DispatchResult`. The detour is a raw function or a Rust closure (`HookBuilder::save_registers_fn`), and each hook carries its own dispatch (no global state).
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
-- **Save-registers hooks** (x86_64): hook a function *without knowing its signature* — the trampoline saves the argument registers and calls your dispatch, which reads/rewrites them and returns a `DispatchResult`. The detour is a raw function or a Rust closure (`HookBuilder::save_registers_fn`), and each hook carries its own dispatch (no global state).
-- **Signature-aware hooks** (x86_64): give a save-registers hook a `Signature` (each argument's class and the return class) with `HookBuilder::save_registers_call`. The detour gets a `Call` — arguments by position, typed, in the right register for the platform, and the original run at most once — and returns an `Outcome`: pass through, or return a value (an int or pointer in `rax`, a float in `xmm0`).
-- **Scoped hooks**: `hook.guard()` (the `Guard` trait, for every kind of hook) applies a hook and returns a `HookGuard` that removes it when dropped.
-- **`HookBuilder`**: a fluent front-end — pick a target (`at` / `by_name`), then a detour (`detour`, `save_registers`, `save_registers_fn` or `save_registers_call`).
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
 ## Quick start
+
+```rust
+use hooking::Call;
+
+extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
+
+// Arguments only: Some(value) returns it, None lets the original run.
+let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b))? };
+unsafe { hook.apply_hook()? };
+assert_eq!(add(6, 7), 42);
+
+// With the call: run the original, then keep or change what it returned.
+unsafe {
+    hook.set_typed_detour(|call: &Call, _a: u64, _b: u64| -> Option<u64> {
+        let sum = call.call_original_as::<u64>();
+        if sum > 10 { Some(10) } else { None } // None returns `sum`; the original doesn't run again
+    })?
+};
+assert_eq!(add(6, 7), 10);
+unsafe { hook.remove_hook()? };
+```
+
+Hook an exported function by name, here only while a guard is alive:
+
+```rust
+use std::ffi::c_char;
+use hooking::Guard;
+
+let _guard = unsafe {
+    hooking::detour_by_name(None, c"strlen", |s: *const c_char| -> Option<usize> {
+        if s.is_null() { Some(0) } else { None }
+    })?
+    .guard()?
+};
+// strlen(NULL) now returns 0; the hook is removed when `_guard` is dropped.
+```
+
+A typed detour's arguments can be any integer, `bool`, `usize`/`isize`, raw pointer, `f32`,
+`f64` or `[u64; 2]` (a 16-byte value), and it returns `Option` of any of those or of `()` (for a void
+function). The arguments must all be passed in registers (up to 6 integer and 8 float arguments
+on linux, 4 arguments on windows); a signature with more is refused when the hook is created.
+
+## Examples
+
+### Attribute macros
 
 ```rust
 use hooking::hook;
@@ -54,7 +101,21 @@ fn main() {
 Types in a hooked function's signature are copied into a generated module, so write them as
 full paths (`std::ffi::c_int`, not `c_int`).
 
-## Examples
+### Scoped hooks
+
+`guard()` applies any hook and returns a `HookGuard`, which derefs to the hook and removes it when
+dropped. `remove()` removes it now and reports an error; `unguard()` gives the hook back still
+applied.
+
+```rust
+use hooking::Guard;
+
+{
+    let _guard = unsafe { Hook::create(add as *mut u8, double_add as *mut u8)?.guard()? };
+    assert_eq!(add(3, 4), 14);
+}
+assert_eq!(add(3, 4), 7); // removed with the guard
+```
 
 ### Hook a function by address, and call the original
 
@@ -74,6 +135,71 @@ unsafe { hook.apply_hook()? };
 assert_eq!(multiply(6, 7), 43);
 unsafe { hook.remove_hook()? };
 ```
+
+### Hook through a signature (x86_64)
+
+A `Signature` says what the saved registers hold, so arguments are read by position and typed,
+on either platform. `call_original` runs the original at most once: passing through after it
+returns that result rather than running it again.
+
+```rust
+use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
+
+// scale(u64 x, double factor) -> double
+let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
+let mut hook = unsafe {
+    HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| match call.arg(0) {
+        // Return a value of our own, without running the original.
+        Some(ArgValue::Int(0)) => Outcome::Return(ReturnValue::F64(-1.0)),
+        // Rewrite an argument, then let the original run.
+        Some(ArgValue::Int(13)) => {
+            call.set_arg(0, ArgValue::Int(12)).unwrap();
+            Outcome::Passthrough
+        }
+        // Run the original and change what it returned.
+        _ => match call.call_original() {
+            ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
+            _ => Outcome::Passthrough,
+        },
+    })?
+};
+unsafe { hook.apply_hook()? };
+```
+
+`ArgClass` is `Int`, `Ptr`, `F32`, `F64` or `IntPair` (a 16-byte value such as .NET's `Decimal`:
+two registers on linux, a pointer to a copy on windows); `ReturnClass` is `Void`, `Int`, `Ptr`,
+`F32` or `F64`. A consumer that runs its own dispatch can build a `Call` with
+`Call::from_saved_regs`.
+
+### Inspect and rewrite arguments without knowing the signature (x86_64)
+
+Arguments are saved in the platform's argument order: `[rdi, rsi, rdx, rcx, r8, r9]` and
+`xmm0-7` on linux, `[rcx, rdx, r8, r9]` and `xmm0-3` on windows, where the Nth argument uses
+slot N of whichever set matches its type.
+
+```rust
+extern "C" fn dispatch(original: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult {
+    let regs = SavedRegs { int_regs, sse_regs };
+    match regs.read_int(0) {
+        // Return a value of our own, without calling the original.
+        0 => DispatchResult::override_float(-1.0),
+        // Rewrite the first argument, then let the original run.
+        13 => {
+            regs.write_int(0, 12);
+            DispatchResult::passthrough()
+        }
+        // Call the original ourselves and change its result.
+        _ => {
+            let returned = unsafe { call_with_saved_regs(original, int_regs, sse_regs) };
+            DispatchResult::override_float(returned.float_val + 0.5)
+        }
+    }
+}
+
+let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch)? };
+```
+
+Or with a closure: `HookBuilder::at(scale as *mut u8).save_registers_fn(|d: Dispatch| ...)`.
 
 ### Hook without a trampoline
 
@@ -128,75 +254,6 @@ for hook in &mut hooks {
 }
 ```
 
-### Inspect and rewrite arguments without knowing the signature (x86_64)
-
-Arguments are saved in the platform's argument order: `[rdi, rsi, rdx, rcx, r8, r9]` and
-`xmm0-7` on linux, `[rcx, rdx, r8, r9]` and `xmm0-3` on windows, where the Nth argument uses
-slot N of whichever set matches its type.
-
-```rust
-extern "C" fn dispatch(
-    original: usize,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    result: *mut DispatchResult,
-) {
-    let regs = SavedRegs { int_regs, sse_regs };
-    let outcome = match regs.read_int(0) {
-        // Return a value of our own, without calling the original.
-        0 => DispatchResult::override_float(-1.0),
-        // Rewrite the first argument, then let the original run.
-        13 => {
-            regs.write_int(0, 12);
-            DispatchResult::passthrough()
-        }
-        // Call the original ourselves and change its result.
-        _ => {
-            let returned = unsafe { call_with_saved_regs(original, int_regs, sse_regs) };
-            DispatchResult::override_float(returned.float_val + 0.5)
-        }
-    };
-    unsafe { *result = outcome };
-}
-
-let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch)? };
-```
-
-### Hook through a signature (x86_64)
-
-A `Signature` says what the saved registers hold, so arguments are read by position and typed,
-on either platform. `call_original` runs the original at most once: passing through after it
-returns that result rather than running it again.
-
-```rust
-use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
-
-// scale(u64 x, double factor) -> double
-let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
-let mut hook = unsafe {
-    HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| match call.arg(0) {
-        // Return a value of our own, without running the original.
-        Some(ArgValue::Int(0)) => Outcome::Return(ReturnValue::F64(-1.0)),
-        // Rewrite an argument, then let the original run.
-        Some(ArgValue::Int(13)) => {
-            call.set_arg(0, ArgValue::Int(12)).unwrap();
-            Outcome::Passthrough
-        }
-        // Run the original and change what it returned.
-        _ => match call.call_original() {
-            ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
-            _ => Outcome::Passthrough,
-        },
-    })?
-};
-unsafe { hook.apply_hook()? };
-```
-
-`ArgClass` is `Int`, `Ptr`, `F32`, `F64` or `IntPair` (a 16-byte value such as .NET's `Decimal`:
-two registers on linux, a pointer to a copy on windows); `ReturnClass` is `Void`, `Int`, `Ptr`,
-`F32` or `F64`. A consumer that runs its own dispatch can build a `Call` with
-`Call::from_saved_regs`.
-
 ## How it works
 
 Applying a hook writes a jump over the start of the target: a 5 byte `jmp rel32`, or a 14
@@ -250,21 +307,22 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 
 | Example | Platforms | Shows |
 | ------| ------| ------|
+| `typed_detour` | x86_64 | `hooking::detour` / `detour_by_name`: closures whose types are the signature, `&Call` to run the original once, a guarded float hook, swapping with `set_typed_detour` |
+| `macros` | linux | `#[hook]`, with the macro's `original_function()` and `enable_hook`/`disable_hook` |
+| `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `unguard` to keep it applied |
 | `hook_puts` | linux | `Hook::by_name` on libc's `puts`, keeping the original in a `OnceLock` |
 | `hook_msgboxa` | windows | Hooking `MessageBoxA` in user32.dll, keeping the original in a `OnceLock` |
-| `macros` | linux | `#[hook]`, with the macro's `original_function()` and `enable_hook`/`disable_hook` |
-| `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
 | `original_function_ptr` | x86_64 | `Hook::create` on a local function, reaching the original with no stored state |
+| `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
 | `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
+| `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original` run once, float and pointer returns |
+| `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
+| `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
 | `mini_hook` | all | `MiniHook::create`, calling the original through `original_function()` |
 | `mini_hook_macro` | linux | `#[mini_hook]` on libc's `getpid`, calling the original |
 | `hook_kind` | all | Creating a `Hook` and a `MiniHook` generically, and managing them together as `Box<dyn HookKind>` |
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
-| `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
-| `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `unguard` to keep it applied |
-| `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
-| `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original` run once, float and pointer returns |
 
 ## Testing the Windows build on linux
 
