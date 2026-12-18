@@ -23,7 +23,7 @@ A library for hooking and intercepting functions in rust for windows and linux, 
 
 The APIs below go from the most convenient to the lowest level:
 
-- **Typed detours** (x86_64): `hooking::detour(target, |a: u64, b: u64| Some(a + b))` and `hooking::detour_by_name(None, c"strlen", ...)` hook with a closure whose parameter and return types *are* the hooked function's signature, and return the hook already applied. Arguments arrive as Rust values; return `Some(value)` to override the return or `None` to let the original run. An optional leading `call: &Call` parameter runs the original (at most once) or rewrites an argument. `HookBuilder::typed_detour` is the same on the builder, unapplied.
+- **Typed detours** (x86_64): `hooking::detour(target, |a: u64, b: u64| Some(a + b))` and `hooking::detour_by_name(None, c"strlen", ...)` hook with a closure whose parameter and return types *are* the hooked function's signature, and return the hook already applied. Arguments arrive as Rust values; return `Some(value)` to override the return or `None` to let the original run. An optional leading `call: &Call` parameter runs the original, with the caller's arguments (`call_original_forwarded`, at most once) or new ones (`call_original((a, b))`), or rewrites an argument. `HookBuilder::typed_detour` is the same on the builder, unapplied.
 - **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
 - **Scoped hooks**: `hook.guard()` (the `Guard` trait, for every kind of hook) applies a hook and returns a `HookGuard` that removes it when dropped; `unguard()` keeps it applied.
 - **Hook by name or address**: `Hook::by_name` finds a symbol in a loaded module, `Hook::create` takes a function pointer, and the detour is a function with the target's signature.
@@ -54,6 +54,15 @@ unsafe {
     })?
 };
 assert_eq!(add(6, 7), 10);
+
+// Run the original with arguments of your own, as many times as you like.
+unsafe {
+    hook.set_typed_detour(|call: &Call, a: u64, b: u64| -> Option<u64> {
+        let doubled: u64 = call.call_original((a * 2, b * 2)).ok()?;
+        Some(doubled + 1)
+    })?
+};
+assert_eq!(add(2, 3), 11);
 unsafe { hook.remove_hook()? };
 ```
 
@@ -140,6 +149,8 @@ unsafe { hook.remove_hook()? };
 A `Signature` says what the saved registers hold, so arguments are read by position and typed,
 on either platform. `call_original_forwarded_raw` runs the original with the caller's arguments at
 most once: passing through after it returns that result rather than running it again.
+`call_original_raw(&[ArgValue::Int(4), x])` runs it with arguments of your own, every time it's
+called, and leaves the caller's arguments as they were.
 
 ```rust
 use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};

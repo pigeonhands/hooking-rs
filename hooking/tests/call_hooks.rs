@@ -214,3 +214,74 @@ fn int_pairs_read_and_rewrite_on_either_abi() {
     unsafe { hook.remove_hook().unwrap() };
     assert_eq!(*SEEN.lock().unwrap(), Some(ArgValue::IntPair([1, 2])));
 }
+
+#[test]
+fn call_original_raw_runs_with_given_arguments_and_leaves_the_call_alone() {
+    let _serial = serial();
+    static SEEN: Mutex<Vec<Option<ArgValue>>> = Mutex::new(Vec::new());
+    let before = SCALE_RUNS.load(Ordering::SeqCst);
+    with_scale_hook(
+        |call| {
+            let Some(ArgValue::Int(a)) = call.arg(0) else {
+                return Outcome::Passthrough;
+            };
+            let x = call.arg(1).unwrap();
+            // The original runs once per half.
+            let half = |n| match call.call_original_raw(&[ArgValue::Int(n), x]).unwrap() {
+                ReturnValue::F32(r) => r,
+                other => panic!("unexpected {other:?}"),
+            };
+            let sum = half(a / 2) + half(a - a / 2);
+            *SEEN.lock().unwrap() = call.args();
+            Outcome::Return(ReturnValue::F32(sum + 0.5))
+        },
+        || assert_eq!(call_scale(5, 2.0), 10.5),
+    );
+    assert_eq!(SCALE_RUNS.load(Ordering::SeqCst), before + 2);
+    // The caller's arguments are unchanged.
+    assert_eq!(
+        *SEEN.lock().unwrap(),
+        [Some(ArgValue::Int(5)), Some(ArgValue::F32(2.0))]
+    );
+}
+
+#[test]
+fn passing_through_returns_the_latest_call_original_raw_result() {
+    let _serial = serial();
+    let before = SCALE_RUNS.load(Ordering::SeqCst);
+    with_scale_hook(
+        |call| {
+            call.call_original_raw(&[ArgValue::Int(1), ArgValue::F32(1.0)])
+                .unwrap();
+            call.call_original_raw(&[ArgValue::Int(7), ArgValue::F32(1.0)])
+                .unwrap();
+            Outcome::Passthrough
+        },
+        || assert_eq!(call_scale(3, 2.0), 7.0),
+    );
+    // Passing through didn't run the original a third time.
+    assert_eq!(SCALE_RUNS.load(Ordering::SeqCst), before + 2);
+}
+
+#[test]
+fn int_pairs_by_value_or_reference_are_passed_to_call_original_raw() {
+    let _serial = serial();
+    static SEEN: Mutex<Option<ArgValue>> = Mutex::new(None);
+    let sig = Signature::new([ArgClass::Int, ArgClass::IntPair], ReturnClass::Int);
+    let mut hook = unsafe {
+        HookBuilder::at(pair_sum as *mut u8).save_registers_call(sig, |call| {
+            let returned = call
+                .call_original_raw(&[ArgValue::Int(3), ArgValue::IntPair([10, 20])])
+                .unwrap();
+            // On Windows the pair is a pointer to the caller's copy: it's untouched.
+            *SEEN.lock().unwrap() = call.arg(1);
+            Outcome::Return(returned)
+        })
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    let f = std::hint::black_box(pair_sum as extern "C" fn(u64, Pair) -> u64);
+    assert_eq!(f(2, Pair { lo: 1, hi: 2 }), 90);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(*SEEN.lock().unwrap(), Some(ArgValue::IntPair([1, 2])));
+}

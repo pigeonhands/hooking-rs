@@ -204,6 +204,93 @@ fn swaps_the_typed_detour_while_applied() {
 }
 
 #[test]
+fn call_original_runs_with_tuple_arguments_each_time() {
+    let _serial = serial();
+    static SEEN: Mutex<Option<(u64, u64)>> = Mutex::new(None);
+    let mut hook = unsafe {
+        hooking::detour(
+            add as *mut u8,
+            |call: &Call, a: u64, b: u64| -> Option<u64> {
+                let first: u64 = call.call_original((a / 2, b / 2)).unwrap();
+                let second: u64 = call.call_original((a - a / 2, b - b / 2)).unwrap();
+                *SEEN.lock().unwrap() = Some((read(call, 0), read(call, 1)));
+                Some(first * 100 + second)
+            },
+        )
+    }
+    .unwrap();
+    ADD_RUNS.store(0, Ordering::SeqCst);
+    assert_eq!(call_add(5, 9), 6 * 100 + 8);
+    assert_eq!(ADD_RUNS.load(Ordering::SeqCst), 2);
+    // The caller's arguments are unchanged.
+    assert_eq!(*SEEN.lock().unwrap(), Some((5, 9)));
+    unsafe { hook.remove_hook().unwrap() };
+}
+
+fn read(call: &Call, index: usize) -> u64 {
+    match call.arg(index) {
+        Some(ArgValue::Int(n)) => n,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn passing_through_returns_the_latest_call_original_result() {
+    let _serial = serial();
+    let mut hook = unsafe {
+        hooking::detour(
+            add as *mut u8,
+            |call: &Call, _a: u64, _b: u64| -> Option<u64> {
+                call.call_original::<u64>((1u64, 1u64)).unwrap();
+                call.call_original::<u64>((20u64, 3u64)).unwrap();
+                None
+            },
+        )
+    }
+    .unwrap();
+    ADD_RUNS.store(0, Ordering::SeqCst);
+    assert_eq!(call_add(2, 3), 23);
+    assert_eq!(ADD_RUNS.load(Ordering::SeqCst), 2);
+    unsafe { hook.remove_hook().unwrap() };
+}
+
+#[test]
+fn call_original_refuses_arguments_that_dont_match_without_running() {
+    let _serial = serial();
+    static ERRORS: Mutex<Vec<ArgError>> = Mutex::new(Vec::new());
+    let mut hook = unsafe {
+        hooking::detour(
+            add as *mut u8,
+            |call: &Call, _a: u64, _b: u64| -> Option<u64> {
+                let mut errors = ERRORS.lock().unwrap();
+                errors.push(call.call_original::<u64>((1u64,)).unwrap_err());
+                errors.push(call.call_original::<u64>((1.5f64, 2u64)).unwrap_err());
+                assert!(!call.called_original());
+                Some(0)
+            },
+        )
+    }
+    .unwrap();
+    ADD_RUNS.store(0, Ordering::SeqCst);
+    assert_eq!(call_add(2, 3), 0);
+    assert_eq!(ADD_RUNS.load(Ordering::SeqCst), 0);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(
+        *ERRORS.lock().unwrap(),
+        [
+            ArgError::Count {
+                expected: 2,
+                given: 1
+            },
+            ArgError::Mismatch {
+                index: 0,
+                class: hooking::ArgClass::Int
+            },
+        ]
+    );
+}
+
+#[test]
 fn an_argument_on_the_stack_is_refused_at_install() {
     let _serial = serial();
     // 7 integer arguments: the 7th is on the stack on Linux (6 registers), the

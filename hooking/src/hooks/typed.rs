@@ -23,6 +23,10 @@ pub trait HookArg: Sized {
 
     /// The argument, from the value read for its [`CLASS`](Self::CLASS).
     fn from_arg(value: ArgValue) -> Self;
+
+    /// The value to pass for this argument, in its [`CLASS`](Self::CLASS)'s
+    /// variant: the reverse of [`from_arg`](Self::from_arg).
+    fn into_arg(self) -> ArgValue;
 }
 
 /// A type a hooked function can return.
@@ -91,6 +95,9 @@ macro_rules! int_types {
             fn from_arg(value: ArgValue) -> Self {
                 int_bits(value) as $ty
             }
+            fn into_arg(self) -> ArgValue {
+                ArgValue::Int(self as u64)
+            }
         }
         impl HookReturn for $ty {
             const CLASS: ReturnClass = ReturnClass::Int;
@@ -111,6 +118,9 @@ macro_rules! pointer_sized_types {
             const CLASS: ArgClass = ArgClass::Ptr;
             fn from_arg(value: ArgValue) -> Self {
                 int_bits(value) as $ty
+            }
+            fn into_arg(self) -> ArgValue {
+                ArgValue::Ptr(self as usize)
             }
         }
         impl HookReturn for $ty {
@@ -133,6 +143,9 @@ macro_rules! pointer_types {
             fn from_arg(value: ArgValue) -> Self {
                 int_bits(value) as usize as *$ptr T
             }
+            fn into_arg(self) -> ArgValue {
+                ArgValue::Ptr(self as usize)
+            }
         }
         impl<T> HookReturn for *$ptr T {
             const CLASS: ReturnClass = ReturnClass::Ptr;
@@ -151,6 +164,9 @@ impl HookArg for bool {
     const CLASS: ArgClass = ArgClass::Int;
     fn from_arg(value: ArgValue) -> Self {
         int_bits(value) as u8 != 0
+    }
+    fn into_arg(self) -> ArgValue {
+        ArgValue::Int(self as u64)
     }
 }
 
@@ -172,6 +188,9 @@ impl HookArg for f32 {
             other => float_value(other) as f32,
         }
     }
+    fn into_arg(self) -> ArgValue {
+        ArgValue::F32(self)
+    }
 }
 
 impl HookReturn for f32 {
@@ -192,6 +211,9 @@ impl HookArg for f64 {
     fn from_arg(value: ArgValue) -> Self {
         float_value(value)
     }
+    fn into_arg(self) -> ArgValue {
+        ArgValue::F64(self)
+    }
 }
 
 impl HookReturn for f64 {
@@ -211,6 +233,9 @@ impl HookArg for [u64; 2] {
             ArgValue::IntPair(pair) => pair,
             other => [int_bits(other), 0],
         }
+    }
+    fn into_arg(self) -> ArgValue {
+        ArgValue::IntPair(self)
     }
 }
 
@@ -340,6 +365,33 @@ typed_detours!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5);
 typed_detours!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6);
 typed_detours!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7);
 
+/// A whole argument list for [`Call::call_original`]: a tuple of [`HookArg`]s,
+/// from `()` up to 8 elements. A one-argument list is written `(value,)`.
+pub trait HookArgs {
+    /// The arguments, in order.
+    fn into_args(self) -> Vec<ArgValue>;
+}
+
+macro_rules! hook_args {
+    ($($arg:ident $index:tt),*) => {
+        impl<$($arg: HookArg),*> HookArgs for ($($arg,)*) {
+            fn into_args(self) -> Vec<ArgValue> {
+                vec![$(self.$index.into_arg()),*]
+            }
+        }
+    };
+}
+
+hook_args!();
+hook_args!(A0 0);
+hook_args!(A0 0, A1 1);
+hook_args!(A0 0, A1 1, A2 2);
+hook_args!(A0 0, A1 1, A2 2, A3 3);
+hook_args!(A0 0, A1 1, A2 2, A3 3, A4 4);
+hook_args!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5);
+hook_args!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6);
+hook_args!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7);
+
 /// `D`'s signature, if every argument is passed in a register (the saved
 /// registers are all a detour can read).
 fn register_signature<M, D: TypedDetour<M>>() -> Result<Signature> {
@@ -401,6 +453,36 @@ impl SavedRegisterHook<'_> {
 }
 
 impl Call<'_> {
+    /// Runs the original with `args`, a tuple of the hooked function's argument
+    /// types, and returns its result as `R`.
+    ///
+    /// ```no_run
+    /// use hooking::Call;
+    /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
+    /// // Run the original on each half of the arguments, and sum the results.
+    /// let hook = unsafe {
+    ///     hooking::detour(add as *mut u8, |call: &Call, a: u64, b: u64| -> Option<u64> {
+    ///         let first: u64 = call.call_original((a / 2, b / 2)).ok()?;
+    ///         let second: u64 = call.call_original((a - a / 2, b - b / 2)).ok()?;
+    ///         Some(first + second)
+    ///     })
+    /// }
+    /// .unwrap();
+    /// ```
+    ///
+    /// As [`call_original_raw`](Self::call_original_raw): the caller's
+    /// arguments aren't changed, the original runs every time this is called,
+    /// and its latest result is what passing through (`None`) returns. Fails
+    /// with [`ArgError::Count`] or [`ArgError::Mismatch`] if `args` doesn't
+    /// match the hook's signature, without running the original.
+    pub fn call_original<R: HookReturn>(
+        &self,
+        args: impl HookArgs,
+    ) -> std::result::Result<R, ArgError> {
+        self.call_original_raw(&args.into_args())
+            .map(R::from_return)
+    }
+
     /// Runs the original with the caller's arguments, at most once, as
     /// [`call_original_forwarded_raw`](Self::call_original_forwarded_raw)
     /// does, and returns its result as `R`.

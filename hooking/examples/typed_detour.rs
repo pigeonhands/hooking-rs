@@ -4,7 +4,8 @@
 //! - `hooking::detour(target, |a: u64, b: u64| ...)` hooks by address and
 //!   applies the hook.
 //! - A leading `call: &Call` parameter gives the call itself: run the original
-//!   (at most once) or rewrite an argument.
+//!   with the caller's arguments (at most once) or with new ones
+//!   (`call.call_original((a, b))`), or rewrite an argument.
 //! - `Some(value)` returns `value`; `None` lets the original run, or returns
 //!   what `call.call_original_forwarded()` already got.
 //! - `hooking::detour_by_name(None, c"symbol", ...)` hooks an exported function.
@@ -59,6 +60,19 @@ fn main() {
     let clamped = call_add(8, 9);
     println!("clamped:       add(8, 9) = {clamped}");
     assert_eq!(clamped, 10);
+
+    // Run the original with arguments of our own: once per half, summed.
+    unsafe {
+        hook.set_typed_detour(|call: &Call, a: u64, b: u64| -> Option<u64> {
+            let first: u64 = call.call_original((a / 2, b / 2)).ok()?;
+            let second: u64 = call.call_original((a - a / 2, b - b / 2)).ok()?;
+            Some(first * 100 + second)
+        })
+    }
+    .unwrap();
+    let halves = call_add(5, 9);
+    println!("halves:        add(5, 9) = {halves}");
+    assert_eq!(halves, 608);
     unsafe { hook.remove_hook().unwrap() };
     println!("removed:       add(8, 9) = {}", call_add(8, 9));
 

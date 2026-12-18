@@ -34,7 +34,7 @@ pub use self::save_registers::*;
 pub use self::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 #[cfg(target_arch = "x86_64")]
 pub use self::typed::{
-    ArgsOnly, HookArg, HookReturn, TypedDetour, WithCall, detour, detour_by_name,
+    ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, WithCall, detour, detour_by_name,
 };
 
 pub use self::builder::HookBuilder;

@@ -16,7 +16,8 @@
 //!   [`HookBuilder::typed_detour`]) take a closure whose parameter and return
 //!   types are the hooked function's signature: `|a: u64, b: u64| Some(a + b)`.
 //!   `Some` overrides the return, `None` lets the original run, and an optional
-//!   leading `call: &`[`Call`] runs the original or rewrites an argument. See
+//!   leading `call: &`[`Call`] runs the original (with the caller's arguments
+//!   or with new ones) or rewrites an argument. See
 //!   [`TypedDetour`]. `detour` and `detour_by_name` return the hook already
 //!   applied; `typed_detour` leaves applying it to you.
 //! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
@@ -68,6 +69,16 @@
 //! .unwrap();
 //! assert_eq!(call(6, 7), 10);
 //! assert_eq!(call(2, 3), 5);
+//!
+//! // Run the original with arguments of your own, as many times as you like.
+//! unsafe {
+//!     hook.set_typed_detour(|call: &Call, a: u64, b: u64| -> Option<u64> {
+//!         let doubled: u64 = call.call_original((a * 2, b * 2)).ok()?;
+//!         Some(doubled + 1)
+//!     })
+//! }
+//! .unwrap();
+//! assert_eq!(call(2, 3), 11);
 //! unsafe { hook.remove_hook().unwrap() };
 //! # }
 //! ```
@@ -198,7 +209,7 @@ pub use hooks::{
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
     ArgClass, ArgError, ArgSlot, ArgValue, ArgsOnly, Call, CallResult, Dispatch, DispatchResult,
-    HookArg, HookReturn, Outcome, ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs,
+    HookArg, HookArgs, HookReturn, Outcome, ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs,
     SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs, detour,
     detour_by_name,
 };

@@ -25,7 +25,9 @@
 use std::cell::Cell;
 
 use super::builder::Dispatch;
-use super::save_registers::{CallResult, DispatchResult, SavedRegs, call_with_saved_regs};
+use super::save_registers::{
+    CallResult, DispatchResult, INT_ARG_REGS, SSE_ARG_REGS, SavedRegs, call_with_saved_regs,
+};
 use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 
 /// One argument's value, in its [`ArgClass`].
@@ -103,8 +105,8 @@ impl ReturnValue {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outcome {
     /// Let the original run with the current arguments. If the detour already
-    /// ran it with [`Call::call_original_forwarded_raw`], return that result
-    /// instead: the original never runs twice for one call.
+    /// ran it with [`Call::call_original_forwarded_raw`] or
+    /// [`Call::call_original_raw`], return that (latest) result instead.
     Passthrough,
     /// Return this value without running the original (again).
     Return(ReturnValue),
@@ -143,6 +145,14 @@ pub enum ArgError {
         /// The class the signature gives it.
         class: ArgClass,
     },
+    /// [`Call::call_original_raw`] got a different number of arguments than
+    /// the signature has.
+    Count {
+        /// How many arguments the signature has.
+        expected: usize,
+        /// How many were passed.
+        given: usize,
+    },
 }
 
 impl std::fmt::Display for ArgError {
@@ -163,6 +173,9 @@ impl std::fmt::Display for ArgError {
                     "the value doesn't fit argument {index}'s class ({class:?})"
                 )
             }
+            ArgError::Count { expected, given } => {
+                write!(f, "expected {expected} arguments, got {given}")
+            }
         }
     }
 }
@@ -170,7 +183,7 @@ impl std::fmt::Display for ArgError {
 impl std::error::Error for ArgError {}
 
 /// One call of a hooked function, as a [`Signature`] describes it: read and
-/// rewrite its arguments, and run the original at most once.
+/// rewrite its arguments, and run the original.
 pub struct Call<'a> {
     original: usize,
     regs: &'a SavedRegs,
@@ -244,13 +257,18 @@ impl<'a> Call<'a> {
     /// either integer class (it is the same register); `F32` and `F64` are
     /// converted to the float class the signature declares.
     pub fn set_arg(&self, index: usize, value: ArgValue) -> Result<(), ArgError> {
+        self.write_arg(self.regs, index, value)
+    }
+
+    /// Check `value` against argument `index` and write it into `regs`, which
+    /// holds this call's registers or a copy of them.
+    fn write_arg(&self, regs: &SavedRegs, index: usize, value: ArgValue) -> Result<(), ArgError> {
         let count = self.signature.args().len();
         let class = *self
             .signature
             .args()
             .get(index)
             .ok_or(ArgError::OutOfRange { index, count })?;
-        let regs = self.regs;
         let mismatch = ArgError::Mismatch { index, class };
         match (self.signature.slots()[index], value) {
             (ArgSlot::Stack, _) => return Err(ArgError::OnStack { index }),
@@ -296,8 +314,63 @@ impl<'a> Call<'a> {
         returned
     }
 
-    /// Whether [`call_original_forwarded_raw`](Self::call_original_forwarded_raw)
-    /// has run.
+    /// Run the original with `args` in place of this call's arguments, and
+    /// return its result. The call's own arguments aren't changed: [`arg`](Self::arg)
+    /// still reads what the caller passed. Each value is checked against the
+    /// signature, as [`set_arg`](Self::set_arg) checks it, and the original
+    /// doesn't run if one doesn't fit or the count is wrong.
+    ///
+    /// Unlike [`call_original_forwarded_raw`](Self::call_original_forwarded_raw),
+    /// this runs the original every time it's called. The latest result is the
+    /// call's result: `call_original_forwarded_raw` and [`Outcome::Passthrough`]
+    /// then return it without running the original again.
+    pub fn call_original_raw(&self, args: &[ArgValue]) -> Result<ReturnValue, ArgError> {
+        let expected = self.signature.args().len();
+        if args.len() != expected {
+            return Err(ArgError::Count {
+                expected,
+                given: args.len(),
+            });
+        }
+        // A copy of the saved registers, so a register outside the signature
+        // (such as `al` for a variadic function) keeps the caller's value.
+        let mut int_regs = [0u64; INT_ARG_REGS];
+        let mut sse_regs = [[0u8; 16]; SSE_ARG_REGS];
+        // The saved registers hold this many of each, while the dispatch runs.
+        unsafe {
+            int_regs
+                .as_mut_ptr()
+                .copy_from_nonoverlapping(self.regs.int_regs, INT_ARG_REGS);
+            sse_regs
+                .as_mut_ptr()
+                .copy_from_nonoverlapping(self.regs.sse_regs, SSE_ARG_REGS);
+        }
+        // A 16-byte argument passed by reference points at a copy of its own
+        // here, so the caller's copy isn't written either.
+        let mut pair_copies = [[0u64; 2]; INT_ARG_REGS];
+        for slot in self.signature.slots() {
+            if let &ArgSlot::IntPairByRef(n) = slot {
+                int_regs[n as usize] = pair_copies[n as usize].as_mut_ptr() as u64;
+            }
+        }
+        let copy = SavedRegs {
+            int_regs: int_regs.as_mut_ptr(),
+            sse_regs: sse_regs.as_mut_ptr(),
+        };
+        // Writes go to the copy only, so an error leaves nothing behind.
+        for (index, &value) in args.iter().enumerate() {
+            self.write_arg(&copy, index, value)?;
+        }
+        // The copy holds every argument register the original reads.
+        let raw = unsafe { call_with_saved_regs(self.original, copy.int_regs, copy.sse_regs) };
+        let returned = ReturnValue::from_call_result(&raw, self.signature.return_class());
+        self.result.set(Some(returned));
+        Ok(returned)
+    }
+
+    /// Whether the original has run, by
+    /// [`call_original_forwarded_raw`](Self::call_original_forwarded_raw) or
+    /// [`call_original_raw`](Self::call_original_raw).
     pub fn called_original(&self) -> bool {
         self.result.get().is_some()
     }
