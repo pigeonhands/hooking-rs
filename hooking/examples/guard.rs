@@ -33,10 +33,10 @@ fn main() {
     } // dropped: removed
     println!("guard gone:   add(3, 4) = {}", call());
 
-    // `into_inner` keeps the hook applied and hands it back unguarded.
+    // `unguard` keeps the hook applied and hands it back, no longer guarded.
     let hook = unsafe { Hook::create(add as *mut u8, multiply as *mut u8) }.unwrap();
-    let mut hook = unsafe { hook.guard() }.unwrap().into_inner();
-    println!("into_inner:   add(3, 4) = {}", call());
+    let mut hook = unsafe { hook.guard() }.unwrap().unguard();
+    println!("unguarded:    add(3, 4) = {}", call());
     unsafe { hook.remove_hook().unwrap() };
     println!("removed:      add(3, 4) = {}", call());
 }

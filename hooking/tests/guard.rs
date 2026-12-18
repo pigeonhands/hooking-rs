@@ -52,9 +52,9 @@ fn guarding_an_applied_hook_keeps_it_applied() {
 }
 
 #[test]
-fn into_inner_leaves_the_hook_applied() {
+fn unguard_leaves_the_hook_applied() {
     let _serial = serial();
-    let mut hook = unsafe { hook().guard() }.unwrap().into_inner();
+    let mut hook = unsafe { hook().guard() }.unwrap().unguard();
     assert!(hook.is_applied());
     assert_eq!(call(1), 2);
     unsafe { hook.remove_hook() }.unwrap();

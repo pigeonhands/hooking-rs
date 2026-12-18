@@ -262,7 +262,7 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `custom_arena` | all | `HookWriter` with `SealedArena` and `ProtectPatcher` |
 | `write_hook_table` | all | Writing a hook's code without applying it, and calling its trampoline directly |
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
-| `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `into_inner` to keep it |
+| `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `unguard` to keep it applied |
 | `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
 | `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original` run once, float and pointer returns |
 

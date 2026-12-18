@@ -58,7 +58,7 @@ type Remove<H> = unsafe fn(&mut H) -> Result<()>;
 /// Made by [`Guard::guard`]. It derefs, and derefs mutably, to the hook,
 /// so the hook's own methods work through it (such as swapping a
 /// [`SavedRegisterHook`](super::SavedRegisterHook)'s detour while guarded).
-/// [`into_inner`](Self::into_inner) takes the hook back still applied, so it
+/// [`unguard`](Self::unguard) takes the hook back still applied, so it
 /// is no longer removed on drop; [`remove`](Self::remove) removes it now and
 /// reports an error, which dropping can't.
 ///
@@ -116,7 +116,7 @@ impl<H> HookGuard<H> {
     }
 
     /// Takes the hook back without removing it: it stays applied.
-    pub fn into_inner(self) -> H {
+    pub fn unguard(self) -> H {
         let mut guard = ManuallyDrop::new(self);
         // SAFETY: `guard` is never dropped, so the hook is taken exactly once.
         unsafe { ManuallyDrop::take(&mut guard.hook) }
@@ -129,7 +129,7 @@ impl<H> HookGuard<H> {
     /// have been changed by anything else since the hook was applied.
     pub unsafe fn remove(self) -> Result<H> {
         let remove = self.remove;
-        let mut hook = self.into_inner();
+        let mut hook = self.unguard();
         unsafe { remove(&mut hook)? };
         Ok(hook)
     }
