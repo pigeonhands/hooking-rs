@@ -112,8 +112,8 @@ pub use hooks::{Hook, HookBuilder, HookData, HookKind, HookWriter, MiniHook, Min
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
-    CallResult, Dispatch, DispatchResult, SavedRegisterHook, SavedRegs, SavedRegsDispatch,
-    call_with_saved_regs,
+    ArgClass, ArgSlot, CallResult, Dispatch, DispatchResult, ReturnClass, SavedRegisterHook,
+    SavedRegs, SavedRegsDispatch, Signature, call_with_saved_regs,
 };
 
 #[cfg(target_arch = "x86_64")]

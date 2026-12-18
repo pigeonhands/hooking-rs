@@ -18,9 +18,13 @@ mod writer;
 
 #[cfg(target_arch = "x86_64")]
 mod save_registers;
+#[cfg(target_arch = "x86_64")]
+mod signature;
 
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
+#[cfg(target_arch = "x86_64")]
+pub use self::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 
 pub use self::builder::HookBuilder;
 #[cfg(target_arch = "x86_64")]
