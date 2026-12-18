@@ -128,3 +128,57 @@ fn mismatched_hook_data_is_refused() {
         Err(hooking::error::HookingError::InvalidTarget(_))
     ));
 }
+
+/// `hooking::detour_raw` and `hooking::detour_raw_by_name`: a raw detour of the
+/// target's signature, applied before returning.
+mod detour_raw {
+    use super::common::call;
+
+    crate::hookable_functions!(target = 3);
+
+    #[inline(never)]
+    extern "C" fn sum_instead(a: u64, b: u64) -> u64 {
+        std::hint::black_box(a).wrapping_add(b)
+    }
+
+    #[test]
+    fn detour_raw_returns_an_applied_hook() {
+        let expected = call(target::function, 3, 10);
+        assert_ne!(expected, 13, "the detour must change the result");
+
+        let mut hook =
+            unsafe { hooking::detour_raw(target::function as *mut u8, sum_instead as *mut u8) }
+                .unwrap();
+        assert!(hook.is_applied());
+        assert_eq!(call(target::function, 3, 10), 13);
+
+        unsafe { hook.remove_hook().unwrap() };
+        assert_eq!(call(target::function, 3, 10), expected);
+    }
+
+    #[test]
+    fn detour_raw_refuses_a_null_target() {
+        let result = unsafe { hooking::detour_raw(std::ptr::null_mut(), sum_instead as *mut u8) };
+        assert!(result.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detour_raw_by_name_hooks_a_libc_symbol() {
+        extern "C" fn fifty_five_for_minus_five(n: i64) -> i64 {
+            if n == -5 { 55 } else { n.abs() }
+        }
+
+        let labs = std::hint::black_box(libc::labs as unsafe extern "C" fn(i64) -> i64);
+        let mut hook = unsafe {
+            hooking::detour_raw_by_name(None, c"labs", fifty_five_for_minus_five as *mut u8)
+        }
+        .unwrap();
+        assert!(hook.is_applied());
+        assert_eq!(unsafe { labs(-5) }, 55);
+        assert_eq!(unsafe { labs(-6) }, 6);
+
+        unsafe { hook.remove_hook().unwrap() };
+        assert_eq!(unsafe { labs(-5) }, 5);
+    }
+}

@@ -21,12 +21,12 @@ Function hooking in rust
 
 A library for hooking and intercepting functions in rust for windows and linux, on x86_64 and x86.
 
-The APIs below go from the most convenient to the lowest level:
+The APIs below go from the most convenient to the lowest level. Each free `hooking::detour*` function is a `Hook` constructor followed by `apply_hook`, and each `Hook` constructor is a `HookBuilder` with the default arena and patcher:
 
 - **Typed detours** (x86_64): `hooking::detour(target, |a: u64, b: u64| Some(a + b))` and `hooking::detour_by_name(None, c"strlen", ...)` hook with a closure whose parameter and return types *are* the hooked function's signature, and return the hook already applied. Arguments arrive as Rust values; return `Some(value)` to override the return or `None` to let the original run. An optional leading `call: &Call` parameter runs the original, with the caller's arguments (`call_original_forwarded`, at most once) or new ones (`call_original((a, b))`), or rewrites an argument. `Hook::create_typed` and `Hook::by_name_typed` return the same hook unapplied.
 - **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
 - **Scoped hooks**: `hook.guard()` (the `Guard` trait, for every kind of hook) applies a hook and returns a `HookGuard` that removes it when dropped; `unguard()` keeps it applied.
-- **Hook by name or address**: `Hook::by_name` finds a symbol in a loaded module, `Hook::create` takes a function pointer, and the detour is a function with the target's signature.
+- **Raw detours by name or address**: `hooking::detour_raw(add as *mut u8, double_add as *mut u8)` and `hooking::detour_raw_by_name(None, c"labs", my_labs as *mut u8)` redirect the target to a function with its signature and return the hook already applied. `Hook::create` and `Hook::by_name` return the same hook unapplied.
 - **Call the original**: the overwritten instructions are relocated, so the original function still works while hooked. On x86_64, `original_function_ptr` gets it from registers, with no global state.
 - **`HookBuilder`**: a fluent front-end: pick a target (`at` / `by_name` / `in_module`), then a detour (`typed_detour`, `detour`, `save_registers_call`, `save_registers_fn` or `save_registers`).
 - **Signature-aware hooks** (x86_64): give a hook a `Signature` built at runtime (each argument's class and the return class) with `HookBuilder::save_registers_call`. The detour gets a `Call` (arguments by position, typed, in the right register for the platform, the original run at most once) and returns an `Outcome`. This is what typed detours are built on; use it when the signature is only known at runtime.

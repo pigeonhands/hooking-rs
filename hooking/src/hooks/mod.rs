@@ -11,6 +11,7 @@
 //! ```
 
 mod builder;
+mod detour;
 mod guard;
 mod hook;
 mod kind;
@@ -19,8 +20,6 @@ mod writer;
 
 #[cfg(target_arch = "x86_64")]
 mod call;
-#[cfg(target_arch = "x86_64")]
-mod detour;
 #[cfg(target_arch = "x86_64")]
 mod save_registers;
 #[cfg(target_arch = "x86_64")]
@@ -32,6 +31,7 @@ mod typed;
 pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 #[cfg(target_arch = "x86_64")]
 pub use self::detour::{detour, detour_by_name};
+pub use self::detour::{detour_raw, detour_raw_by_name};
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 #[cfg(target_arch = "x86_64")]

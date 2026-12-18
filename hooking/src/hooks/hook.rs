@@ -23,7 +23,9 @@ use crate::patch::Patch;
 
 /// A function hook: patches a target so calls run a detour, with the original
 /// still callable. Build one with [`Hook::create`] / [`Hook::by_name`] or
-/// [`HookBuilder`], then [`apply_hook`](Self::apply_hook) it.
+/// [`HookBuilder`], then [`apply_hook`](Self::apply_hook) it; or get it
+/// already applied from [`detour_raw`](crate::detour_raw) /
+/// [`detour_raw_by_name`](crate::detour_raw_by_name).
 #[derive(Debug)]
 pub struct Hook<'a> {
     /// The hook's placed code and patch (see [`HookData`]).

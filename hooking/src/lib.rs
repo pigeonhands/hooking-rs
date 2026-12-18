@@ -10,7 +10,9 @@
 //!
 //! # Ways to hook
 //!
-//! From the most convenient to the lowest level:
+//! From the most convenient to the lowest level. The free `detour*` functions
+//! are a [`Hook`] constructor followed by [`Hook::apply_hook`]; each `Hook`
+//! constructor is a [`HookBuilder`] with the default arena and patcher.
 //!
 //! - **Typed detours** (x86-64) — [`detour`] / [`detour_by_name`] (or
 //!   [`Hook::create_typed`] / [`Hook::by_name_typed`]) take a closure whose parameter and return
@@ -23,8 +25,11 @@
 //!   to you.
 //! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
-//! - **[`Hook`]** — [`Hook::create`] (by address) or [`Hook::by_name`] (by
-//!   symbol) build a detour whose signature matches the target.
+//! - **Raw detours** — [`detour_raw`] (by address) / [`detour_raw_by_name`]
+//!   (by symbol), or [`Hook::create`] / [`Hook::by_name`], redirect the target
+//!   to a function whose signature matches it. `detour_raw` and
+//!   `detour_raw_by_name` return the hook already applied; the `Hook`
+//!   constructors leave applying it to you.
 //! - **Scoped hooks** — [`Guard::guard`] applies any hook and returns a
 //!   [`HookGuard`] that removes it when dropped.
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
@@ -86,15 +91,20 @@
 //!
 //! # Example — a detour with [`Hook`]
 //!
-//! [`Hook::create`] redirects a function to a same-signature detour; the
-//! original stays reachable through [`Hook::original_function`].
+//! [`detour_raw`] redirects a function to a same-signature detour and applies
+//! the hook; the original stays reachable through [`Hook::original_function`].
+//! [`Hook::create`] builds the same hook unapplied.
 //!
 //! ```no_run
 //! use hooking::Hook;
 //! # extern "C" fn target(a: u64) -> u64 { a }
 //! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let mut hook = unsafe { hooking::detour_raw(target as *mut u8, detour as *mut u8) }.unwrap();
+//! // calls to `target` now run `detour`
+//! unsafe { hook.remove_hook().unwrap() };
+//!
 //! let mut hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
-//! unsafe { hook.apply_hook().unwrap() }; // calls to `target` now run `detour`
+//! unsafe { hook.apply_hook().unwrap() };
 //! unsafe { hook.remove_hook().unwrap() };
 //! ```
 //!
@@ -205,6 +215,7 @@ cfg_select! {
 
 pub use hooks::{
     Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook, MiniHookData,
+    detour_raw, detour_raw_by_name,
 };
 
 #[cfg(target_arch = "x86_64")]
