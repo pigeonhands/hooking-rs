@@ -12,7 +12,6 @@ use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
 use stubbing::module::Module;
-use stubbing::patch::x86;
 use stubbing::stub::{Ptr, Stub};
 
 use super::hook::{Hook, HookData};
@@ -225,12 +224,12 @@ impl<'a> HookWriter<'a> {
         let original = stub.code_part();
         let original_slot = stub.pointer_to(original);
 
-        stub.define(trampoline, move |a, l| {
-            Ok(asm::trampoline(a, || l.mem(original_slot), destination)?)
+        stub.define_portable(trampoline, move |a| {
+            Ok(asm::trampoline(a, original_slot, destination)?)
         });
-        stub.define(original, move |a, l| {
+        stub.define_portable(original, move |a| {
             // The trampoline starts the stub, so that is where the patch jumps.
-            let at = l.base() as usize;
+            let at = a.base() as usize;
             let patch_len = asm::patch(target_address, at)?.len();
             unsafe { asm::relocate(a, target_code, target_address, at, patch_len)? };
             Ok(())
@@ -252,5 +251,5 @@ impl<'a> HookWriter<'a> {
 /// longest patch, plus one more instruction that may start inside it,
 /// without touching a page the patch wouldn't.
 pub(in crate::hooks) unsafe fn decodable_code<'a>(target: NonNull<c_void>) -> &'a [u8] {
-    unsafe { x86::code_window::<HostArch>(target.cast(), asm::MAX_PATCH_LEN) }
+    unsafe { asm::decodable_code(target.cast()) }
 }

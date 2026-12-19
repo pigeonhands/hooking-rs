@@ -15,7 +15,6 @@ use super::HookWriter;
 use super::builder::HookBuilder;
 use super::writer::decodable_code;
 use crate::asm;
-use crate::asm::AssemblyError;
 use crate::error::{HookingError, Result};
 use crate::patch::Patch;
 use stubbing::arch::HostArch;
@@ -163,14 +162,14 @@ impl<'a> HookWriter<'a> {
         if let Some(thunk) = thunk {
             // A jump laid out like the patch: never padded, and the thunk
             // starts the stub.
-            stub.define(thunk, move |a, l| {
-                let jump = asm::patch(l.base() as usize, destination)?;
-                a.db(&jump).map_err(AssemblyError::from)?;
+            stub.define_portable(thunk, move |a| {
+                let jump = asm::patch(a.base() as usize, destination)?;
+                a.emit_bytes(&jump)?;
                 Ok(())
             });
         }
-        stub.define(original, move |a, l| {
-            let at = l.base() as usize;
+        stub.define_portable(original, move |a| {
+            let at = a.base() as usize;
             let patch_len = asm::patch(target_address, if near { destination } else { at })?.len();
             unsafe { asm::relocate(a, target_code, target_address, at, patch_len)? };
             Ok(())

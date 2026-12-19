@@ -1,7 +1,10 @@
-//! x86 assembly and disassembly used to build trampolines and relocate the
-//! instructions overwritten by a hook, backed by `iced-x86`. This is internal
-//! plumbing; hooking goes through [`Hook`](crate::Hook) /
-//! [`HookWriter`](crate::HookWriter), not these primitives.
+//! The code hooking generates: the jump patched over a target, the
+//! trampoline that passes a hook its original function, and the relocated
+//! start of the original. All of it is written with stubbing's portable
+//! assembler and arch-generic patch helpers, so none of it is specific to
+//! one instruction set. This is internal plumbing; hooking goes through
+//! [`Hook`](crate::Hook) / [`HookWriter`](crate::HookWriter), not these
+//! primitives.
 //!
 //! ```
 //! use hooking::asm::MAX_PATCH_LEN;
@@ -11,7 +14,7 @@
 
 /// Errors from assembling, disassembling, or relocating instructions.
 pub mod error;
-mod x86;
+mod trampoline;
 
 pub use error::{AssemblyError, Result};
-pub use x86::*;
+pub use trampoline::*;

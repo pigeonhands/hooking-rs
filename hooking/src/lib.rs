@@ -202,8 +202,9 @@ pub mod reflect;
 pub use stubbing::arena;
 /// Page protection, from [`stubbing`].
 pub use stubbing::mem;
-/// How hooked functions are patched: the patch writers, and in `patch::x86`
-/// the jump and relocation helpers, from [`stubbing`].
+/// How hooked functions are patched: the patch writers and the arch-generic
+/// jump, relocation and code-window helpers (with their x86 forms in
+/// `patch::x86`), from [`stubbing`].
 pub use stubbing::patch;
 
 cfg_select! {
@@ -235,8 +236,10 @@ pub use hooks::{
     detour_by_name,
 };
 
-#[cfg(target_arch = "x86_64")]
-pub(crate) const ORIGINAL_FN_CHECKSUM_MAGIC: usize = 0xDEADBEEFCAFEBABE;
+/// XORed with the original function's address, in the trampoline's second
+/// scratch register, so [`original_function_ptr`] can tell the pair apart
+/// from leftover register contents.
+pub(crate) const ORIGINAL_FN_CHECKSUM_MAGIC: u64 = 0xDEADBEEFCAFEBABE;
 
 /// The original function of the hook currently running, which its trampoline
 /// passes in r10, with a checksum of it in r11. Returns `None` when not
@@ -256,7 +259,7 @@ pub fn original_function_ptr() -> Option<core::ptr::NonNull<core::ffi::c_void>> 
         lateout("r11") checksum,
         );
 
-        ((orig_addr as usize ^ ORIGINAL_FN_CHECKSUM_MAGIC) == checksum)
+        ((orig_addr as usize ^ ORIGINAL_FN_CHECKSUM_MAGIC as usize) == checksum)
             .then(|| core::ptr::NonNull::new_unchecked(orig_addr))
     }
 }

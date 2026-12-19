@@ -70,8 +70,11 @@ impl From<stubbing::Error> for HookingError {
     fn from(err: stubbing::Error) -> Self {
         match err {
             stubbing::Error::Memory(err) => Self::MemoryError(err),
-            stubbing::Error::X86(err) => Self::AssemblyError(err.into()),
-            stubbing::Error::Relocate(err) => Self::AssemblyError(err.into()),
+            err @ (stubbing::Error::X86(_)
+            | stubbing::Error::RelocateDecode
+            | stubbing::Error::RelocateUnsupported { .. }
+            | stubbing::Error::RegisterUnavailable { .. }
+            | stubbing::Error::Unsupported { .. }) => Self::AssemblyError(err.into()),
             err => Self::Stub(err),
         }
     }
