@@ -208,11 +208,14 @@ mod detour_raw {
     #[cfg(target_os = "linux")]
     #[test]
     fn detour_raw_by_name_hooks_a_libc_symbol() {
-        extern "C" fn fifty_five_for_minus_five(n: i64) -> i64 {
+        use std::ffi::c_long;
+
+        // `long` is 32 bits on i686, 64 on x86_64.
+        extern "C" fn fifty_five_for_minus_five(n: c_long) -> c_long {
             if n == -5 { 55 } else { n.abs() }
         }
 
-        let labs = std::hint::black_box(libc::labs as unsafe extern "C" fn(i64) -> i64);
+        let labs = std::hint::black_box(libc::labs as unsafe extern "C" fn(c_long) -> c_long);
         let mut hook = unsafe {
             hooking::detour_raw_by_name(None, c"labs", fifty_five_for_minus_five as *mut u8, None)
         }
