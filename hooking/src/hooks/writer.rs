@@ -12,8 +12,8 @@ use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
 use stubbing::module::Module;
+use stubbing::patch::x86;
 use stubbing::stub::{Ptr, Stub};
-use stubbing::x86::relocate::code_window;
 
 use super::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
@@ -252,5 +252,5 @@ impl<'a> HookWriter<'a> {
 /// longest patch, plus one more instruction that may start inside it,
 /// without touching a page the patch wouldn't.
 pub(in crate::hooks) unsafe fn decodable_code<'a>(target: NonNull<c_void>) -> &'a [u8] {
-    unsafe { code_window::<HostArch>(target.cast(), asm::MAX_PATCH_LEN) }
+    unsafe { x86::code_window::<HostArch>(target.cast(), asm::MAX_PATCH_LEN) }
 }

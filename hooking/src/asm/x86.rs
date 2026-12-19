@@ -3,10 +3,8 @@
 //! helpers, for the host instruction set.
 
 use stubbing::arch::HostArch;
-use stubbing::x86::X86Family;
-use stubbing::x86::asm::*;
-use stubbing::x86::jump::jump;
-use stubbing::x86::relocate::RelocateOptions;
+use stubbing::arch::x86::asm::*;
+use stubbing::patch::x86::{self, X86Family};
 
 use super::*;
 
@@ -17,7 +15,7 @@ pub const MAX_PATCH_LEN: usize = HostArch::MAX_JUMP_LEN;
 /// The jump written over the start of the hooked function. It is kept as
 /// short as possible, as every byte of it overwrites the target.
 pub fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
-    Ok(jump::<HostArch>(ip as u64, trampoline as u64)?)
+    Ok(x86::jump::<HostArch>(ip as u64, trampoline as u64)?)
 }
 
 /// Emit a jump to `destination_fn` that first passes it the original
@@ -50,7 +48,7 @@ pub fn trampoline(
 /// Emit whole instructions copied from the start of `code` (which runs at
 /// `from`) until at least `min_len` bytes are covered, adjusted to run at
 /// about `to`, then a jump back to the first instruction that wasn't copied.
-/// Returns how many bytes were copied. See [`stubbing::x86::relocate`].
+/// Returns how many bytes were copied. See [`stubbing::patch::x86::relocate`].
 ///
 /// # Safety
 /// The targets of calls in the copied instructions must be readable, as on
@@ -62,8 +60,8 @@ pub unsafe fn relocate(
     to: usize,
     min_len: usize,
 ) -> Result<usize> {
-    let options = unsafe { RelocateOptions::host() };
-    Ok(stubbing::x86::relocate::relocate::<HostArch>(
+    let options = unsafe { x86::RelocateOptions::host() };
+    Ok(x86::relocate::<HostArch>(
         a,
         code,
         from as u64,
@@ -76,8 +74,8 @@ pub unsafe fn relocate(
 #[cfg(test)]
 mod tests {
     use stubbing::arch::Arch;
+    use stubbing::arch::x86::iced::{Decoder, DecoderOptions, Instruction};
     use stubbing::stub::{Ptr, Stub};
-    use stubbing::x86::iced::{Decoder, DecoderOptions, Instruction};
 
     use super::*;
     use crate::error::HookingError;
@@ -106,7 +104,7 @@ mod tests {
 
         #[cfg(target_arch = "x86_64")]
         {
-            use stubbing::x86::iced::Register;
+            use stubbing::arch::x86::iced::Register;
             assert_eq!(code[0].op0_register(), Register::R10);
             assert_eq!(code[0].ip_rel_memory_address(), out.addr(slot));
             assert_eq!(

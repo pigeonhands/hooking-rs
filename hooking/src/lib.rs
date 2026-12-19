@@ -202,7 +202,8 @@ pub mod reflect;
 pub use stubbing::arena;
 /// Page protection, from [`stubbing`].
 pub use stubbing::mem;
-/// How hooked functions are patched: the patch writers, from [`stubbing`].
+/// How hooked functions are patched: the patch writers, and in `patch::x86`
+/// the jump and relocation helpers, from [`stubbing`].
 pub use stubbing::patch;
 
 cfg_select! {
