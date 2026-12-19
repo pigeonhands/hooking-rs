@@ -1,10 +1,10 @@
 //! hooking's own code: the trampoline that passes a hook its original
-//! function. Relocation and the patch jump are stubbing's arch-generic
-//! helpers, for the host instruction set.
+//! function. Relocation and the patch jump are stubbing's patch helpers. No
+//! instruction set is named here: the helpers that emit code work for
+//! whichever one their `Asm` assembles, and the rest are the host's.
 
 use std::ptr::NonNull;
 
-use stubbing::arch::HostArch;
 use stubbing::asm::{Asm, Ext, Reg, Width};
 use stubbing::patch::{self, PatchArch, RelocateOptions};
 use stubbing::stub::{Ptr, Slot};
@@ -13,12 +13,12 @@ use super::*;
 
 /// The most bytes a hook's jump overwrites at the start of a target: the
 /// longest jump [`patch`] writes.
-pub const MAX_PATCH_LEN: usize = HostArch::MAX_JUMP_LEN;
+pub const MAX_PATCH_LEN: usize = patch::max_jump_len();
 
 /// The jump written over the start of the hooked function. It is kept as
 /// short as possible, as every byte of it overwrites the target.
 pub fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
-    Ok(patch::jump::<HostArch>(ip as u64, trampoline as u64)?)
+    Ok(patch::jump(ip as u64, trampoline as u64)?)
 }
 
 /// Emit a jump to `destination_fn` that first passes it the original
@@ -31,8 +31,8 @@ pub fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
 /// stack, and a hook's prologue is free to use any register to copy them
 /// before its body runs), nothing would reliably reach the hook, so
 /// `original_fn_slot` isn't read.
-pub fn trampoline(
-    a: &mut Asm<HostArch>,
+pub fn trampoline<A: PatchArch>(
+    a: &mut Asm<A>,
     original_fn_slot: Slot<Ptr>,
     destination_fn: usize,
 ) -> Result<()> {
@@ -52,18 +52,20 @@ pub fn trampoline(
 /// about `to`, then a jump back to the first instruction that wasn't copied.
 /// Returns how many bytes were copied. See [`stubbing::patch::relocate`].
 ///
+/// The code is this process's, so the host's [`RelocateOptions`] apply.
+///
 /// # Safety
 /// The targets of calls in the copied instructions must be readable, as on
 /// x86 they are checked for `__x86.get_pc_thunk.*`.
-pub unsafe fn relocate(
-    a: &mut Asm<HostArch>,
+pub unsafe fn relocate<A: PatchArch>(
+    a: &mut Asm<A>,
     code: &[u8],
     from: usize,
     to: usize,
     min_len: usize,
 ) -> Result<usize> {
     let options = unsafe { RelocateOptions::host() };
-    Ok(patch::relocate::<HostArch>(
+    Ok(patch::relocate(
         a,
         code,
         from as u64,
@@ -81,13 +83,13 @@ pub unsafe fn relocate(
 /// The pages covering the first [`MAX_PATCH_LEN`] bytes of `target` must be
 /// readable.
 pub unsafe fn decodable_code<'a>(target: NonNull<u8>) -> &'a [u8] {
-    unsafe { patch::code_window::<HostArch>(target, MAX_PATCH_LEN) }
+    unsafe { patch::code_window(target, MAX_PATCH_LEN) }
 }
 
 #[cfg(test)]
 mod tests {
-    use stubbing::arch::Arch;
     use stubbing::arch::x86::iced::{Decoder, DecoderOptions, Instruction};
+    use stubbing::arch::{Arch, HostArch};
     use stubbing::stub::Stub;
 
     use super::*;
