@@ -15,7 +15,6 @@ use core::ffi::CStr;
 use std::ffi::c_void;
 
 use crate::error::{HookingError, Result};
-use stubbing::module::Module;
 
 use super::hook::Hook;
 use super::writer::HookWriter;
@@ -49,9 +48,7 @@ impl Target<'_> {
         match self {
             Target::Address(addr) => std::ptr::NonNull::new(*addr as *mut c_void)
                 .ok_or(HookingError::InvalidTarget(*addr as *const _)),
-            Target::Symbol { module, symbol } => {
-                Ok(unsafe { Module::find_symbol(*module, symbol)? })
-            }
+            Target::Symbol { module, symbol } => super::find_symbol(*module, symbol),
         }
     }
 }

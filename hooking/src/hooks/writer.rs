@@ -11,9 +11,9 @@ use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
-use stubbing::module::Module;
 use stubbing::stub::{Ptr, Stub};
 
+use super::PlacedCode;
 use super::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
 use super::save_registers::{
@@ -127,7 +127,7 @@ impl<'a> HookWriter<'a> {
         dispatch: SavedRegsDispatch,
     ) -> Result<Hook<'a>> {
         unsafe {
-            let target = Module::find_symbol(module, symbol)?;
+            let target = super::find_symbol(module, symbol)?;
             self.install_save_registers(
                 target,
                 [raw_entry as SaveRegsEntry as usize, dispatch as usize],
@@ -151,7 +151,7 @@ impl<'a> HookWriter<'a> {
         })?;
 
         unsafe {
-            let symbol_address = Module::find_symbol(module, symbol)?;
+            let symbol_address = super::find_symbol(module, symbol)?;
             self.create_hook(symbol_address, destination)
         }
     }
@@ -239,8 +239,8 @@ impl<'a> HookWriter<'a> {
         let patch_data = asm::patch(target_address, placed.addr(trampoline))?;
         Ok(HookData {
             symbol_address: target,
-            trampoline_data: placed.bytes(trampoline),
-            original_fn_call_stub_data: placed.bytes(original),
+            trampoline_data: PlacedCode::of(&placed, trampoline),
+            original_fn_call_stub_data: PlacedCode::of(&placed, original),
             original_instructions: target_code[..patch_data.len()].to_vec(),
             patch_data,
         })

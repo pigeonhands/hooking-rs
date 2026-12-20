@@ -12,13 +12,13 @@ use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
 use super::HookWriter;
+use super::PlacedCode;
 use super::builder::HookBuilder;
 use super::writer::decodable_code;
 use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::Patch;
 use stubbing::arch::HostArch;
-use stubbing::module::Module;
 use stubbing::os::in_near_range;
 use stubbing::stub::Stub;
 
@@ -49,10 +49,10 @@ pub struct MiniHookData<'a> {
     /// A jump to the destination, placed in the arena near the target when
     /// the destination is out of rel32 range of it. `None` when the target
     /// jumps straight to the destination.
-    pub thunk_data: Option<&'a [u8]>,
+    pub thunk_data: Option<PlacedCode<'a>>,
     /// The instructions the patch overwrites, relocated, then a jump back to
     /// the rest of the target.
-    pub original_fn_call_stub_data: &'a [u8],
+    pub original_fn_call_stub_data: PlacedCode<'a>,
     /// The jump written over the target.
     pub patch_data: Vec<u8>,
     /// The bytes the patch overwrites.
@@ -90,7 +90,7 @@ impl<'a> MiniHook<'a> {
     /// The hooked function's original code, relocated so it can still be
     /// called while the hook is applied.
     pub fn original_function(&self) -> NonNull<c_void> {
-        NonNull::from(self.data.original_fn_call_stub_data).cast()
+        self.data.original_fn_call_stub_data.as_non_null()
     }
 
     /// Whether the hook is currently applied.
@@ -135,7 +135,7 @@ impl<'a> HookWriter<'a> {
         })?;
 
         unsafe {
-            let symbol_address = Module::find_symbol(module, symbol)?;
+            let symbol_address = super::find_symbol(module, symbol)?;
             self.create_mini_hook(symbol_address, destination)
         }
     }
@@ -178,7 +178,7 @@ impl<'a> HookWriter<'a> {
         let placed = stub.place(self.arena)?;
         let jump_to = thunk.map_or(destination, |thunk| placed.addr(thunk));
         let patch_data = asm::patch(target_address, jump_to)?;
-        let thunk_data = thunk.map(|thunk| placed.bytes(thunk));
+        let thunk_data = thunk.map(|thunk| PlacedCode::of(&placed, thunk));
         let original_instructions = target_code[..patch_data.len()].to_vec();
 
         let patch = Patch::with_original(
@@ -191,7 +191,7 @@ impl<'a> HookWriter<'a> {
             data: MiniHookData {
                 symbol_address: target,
                 thunk_data,
-                original_fn_call_stub_data: placed.bytes(original),
+                original_fn_call_stub_data: PlacedCode::of(&placed, original),
                 patch_data,
                 original_instructions,
             },

@@ -17,6 +17,7 @@ mod hook;
 mod kind;
 mod mini;
 mod original;
+mod placed_code;
 mod writer;
 
 #[cfg(target_arch = "x86_64")]
@@ -48,4 +49,21 @@ pub use self::hook::{Hook, HookData};
 pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
 pub use self::original::{Original, OriginalSlot};
+pub use self::placed_code::PlacedCode;
 pub use self::writer::HookWriter;
+
+/// The address of `symbol`, in the module `module` names or in any loaded
+/// module.
+fn find_symbol(
+    module: Option<&core::ffi::CStr>,
+    symbol: &core::ffi::CStr,
+) -> crate::error::Result<core::ptr::NonNull<core::ffi::c_void>> {
+    let module = module
+        .map(|name| {
+            name.to_str().map_err(|_| {
+                stubbing::mem::MemoryError::InvalidName(name.to_string_lossy().into_owned())
+            })
+        })
+        .transpose()?;
+    Ok(stubbing::module::Module::find_symbol(module, symbol)?)
+}

@@ -13,6 +13,7 @@ use core::ffi::CStr;
 use core::ptr::NonNull;
 use std::ffi::c_void;
 
+use super::PlacedCode;
 use crate::error::Result;
 use crate::patch::PatchWriter;
 
@@ -150,7 +151,7 @@ impl<'a> Hook<'a> {
     /// The hooked function's original code, relocated so it can still be
     /// called while the hook is applied.
     pub fn original_function(&self) -> NonNull<c_void> {
-        NonNull::from(self.data.original_fn_call_stub_data).cast()
+        self.data.original_fn_call_stub_data.as_non_null()
     }
 
     /// Whether the hook is currently applied.
@@ -192,12 +193,12 @@ pub struct HookData<'a> {
     pub symbol_address: NonNull<ffi::c_void>,
     /// The hook's trampoline, placed in the arena: it records this hook's
     /// original-stub address and jumps to the detour.
-    pub trampoline_data: &'a [u8],
+    pub trampoline_data: PlacedCode<'a>,
     /// The target's overwritten instructions, relocated into the arena with a
     /// jump back to the rest of the target. Running this calls the original
     /// function while the hook is applied; [`Hook::original_function`] returns a
     /// pointer to it.
-    pub original_fn_call_stub_data: &'a [u8],
+    pub original_fn_call_stub_data: PlacedCode<'a>,
     /// The bytes written over the start of the target to jump into the
     /// trampoline — what [`apply_hook`](Hook::apply_hook) installs. Copied by
     /// [`Hook::new`]: changing it afterwards has no effect on that hook.
