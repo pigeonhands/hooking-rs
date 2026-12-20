@@ -7,10 +7,10 @@ hooking-rs
 ![License][license-badge]
 
 [license-badge]:https://img.shields.io/crates/l/hooking.svg?style=for-the-badge
-[github-badge]: https://img.shields.io/badge/github-pigeonhands/hooking-8da0cb?style=for-the-badge&labelColor=555555&logo=github
-[github-link]: https://github.com/pigeonhands/hooking
-[actions-badge]: https://img.shields.io/github/actions/workflow/status/pigeonhands/hooking/ci.yml?branch=master&style=for-the-badge
-[actions-url]: https://github.com/pigeonhands/hooking/actions
+[github-badge]: https://img.shields.io/badge/github-pigeonhands/hooking--rs-8da0cb?style=for-the-badge&labelColor=555555&logo=github
+[github-link]: https://github.com/pigeonhands/hooking-rs
+[actions-badge]: https://img.shields.io/github/actions/workflow/status/pigeonhands/hooking-rs/ci.yml?branch=master&style=for-the-badge
+[actions-url]: https://github.com/pigeonhands/hooking-rs/actions
 [crates-hooking-badge]: https://img.shields.io/crates/v/hooking.svg?style=for-the-badge&color=fc8d62&logo=rust
 [crates-hooking]: https://crates.io/crates/hooking
 [docs-hooking-badge]: https://img.shields.io/badge/docs.rs-hooking-66c2a5?style=for-the-badge&labelColor=555555&logo=docs.rs
@@ -211,6 +211,16 @@ let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch)?
 
 Or with a closure: `HookBuilder::at(scale as *mut u8).save_registers_fn(|d: Dispatch| ...)`.
 
+A `SavedRegisterHook`'s detour can be swapped with `set_detour` / `set_dispatch` while the
+function is being called on other threads. A replaced closure isn't freed, as a call that read it
+may still be running it: the hook keeps it, and leaks it when dropped. Once nothing can be
+inside the hook (it is removed and every call that entered it has returned),
+`free_detour_quiescent` frees them. A panic in a closure detour passes the call through to
+the original.
+
+A `Signature` or typed detour whose arguments don't all fit in registers is refused
+(`ArgError::OnStack`), as a detour has only the saved registers.
+
 ### Hook without a trampoline
 
 A `MiniHook` is a `Hook` without the trampoline: the target jumps straight to the
@@ -268,13 +278,14 @@ for hook in &mut hooks {
 
 Applying a hook writes a jump over the start of the target: a 5 byte `jmp rel32`, or a 14
 byte `jmp [rip+0]` on x86_64 when the hook's code couldn't be placed within 2GB of the target.
-A `Hook` places this in an arena:
+A `Hook` places this in an arena, in this order:
 
 | Section | Description |
 | ------| ------|
-| Original function address | Where the relocated original is, read by the trampoline on x86_64 |
-| Trampoline | Jumps to the hook. On x86_64 it first passes the original function in r10, with a checksum in r11, for `original_function_ptr` |
+| Trampoline | Where the jump lands. Jumps to the hook; on x86_64 it first passes the original function in r10, with a checksum in r11, for `original_function_ptr` |
+| Context (save-registers hooks only) | The entry the register-saving dispatch calls and its data: for a `SavedRegisterHook`, a pointer to the cell holding its current detour, which `set_detour` swaps atomically |
 | Original function | The instructions the jump overwrote, relocated to run here, then a jump back to the rest of the target |
+| Original function address | Where the relocated original is, read by the trampoline on x86_64 |
 
 A `MiniHook` has no trampoline: the target jumps straight to the destination, through a small
 thunk in the arena only when the destination is more than 2GB away. Its arena code is just
