@@ -57,7 +57,7 @@ mod example {
     pub fn main() {
         // 1. A plain detour with the target's signature, calling the original.
         let mut mul_hook =
-            unsafe { HookBuilder::at(mul as *mut u8).detour(mul_detour as *mut u8) }.unwrap();
+            unsafe { HookBuilder::at(mul as *mut u8).detour_raw(mul_detour as *mut u8) }.unwrap();
         unsafe { mul_hook.apply_hook().unwrap() };
         println!(
             "detour:            mul(3, 4) = {}",

@@ -46,7 +46,7 @@ impl Hook<'static> {
         symbol: &CStr,
         destination: *mut u8,
     ) -> Result<Self> {
-        unsafe { HookBuilder::symbol(module, symbol).detour(destination) }
+        unsafe { HookBuilder::symbol(module, symbol).detour_raw(destination) }
     }
 
     /// Create a hook on `target` using the default arena and patcher.
@@ -56,7 +56,7 @@ impl Hook<'static> {
     /// long as the patch, and `destination` must be a function with the same
     /// signature and calling convention as `target`.
     pub unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        unsafe { HookBuilder::at(target).detour(destination) }
+        unsafe { HookBuilder::at(target).detour_raw(destination) }
     }
 
     /// Like [`Hook::create`], but the trampoline saves all argument registers
@@ -98,6 +98,21 @@ impl Hook<'static> {
         dispatch: SavedRegsDispatch,
     ) -> Result<super::SavedRegisterHook<'static>> {
         unsafe { HookBuilder::at(target).save_registers(dispatch) }
+    }
+
+    /// Like [`Hook::create_save_registers`], on the exported function
+    /// `symbol` in `module`, or in any loaded module when `module` is `None`.
+    ///
+    /// # Safety
+    /// `symbol` must name a function, and `dispatch` must handle its calling
+    /// convention.
+    #[cfg(target_arch = "x86_64")]
+    pub unsafe fn create_save_registers_by_name(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        dispatch: SavedRegsDispatch,
+    ) -> Result<super::SavedRegisterHook<'static>> {
+        unsafe { HookBuilder::symbol(module, symbol).save_registers(dispatch) }
     }
 }
 
@@ -152,6 +167,22 @@ impl<'a> Hook<'a> {
     /// called while the hook is applied.
     pub fn original_function(&self) -> NonNull<c_void> {
         self.data.original_fn_call_stub_data.as_non_null()
+    }
+
+    /// The hooked function's original code as a function pointer of type
+    /// `F`, such as `extern "C" fn(i32) -> i32`.
+    ///
+    /// # Safety
+    /// `F` must be a function pointer with the hooked function's signature
+    /// and calling convention.
+    pub unsafe fn original_as<F: Copy>(&self) -> F {
+        const {
+            assert!(
+                size_of::<F>() == size_of::<*const c_void>(),
+                "the original is a function pointer"
+            )
+        };
+        unsafe { std::mem::transmute_copy(&self.original_function().as_ptr()) }
     }
 
     /// Whether the hook is currently applied.

@@ -6,9 +6,13 @@ use core::ffi::CStr;
 use crate::error::Result;
 
 use super::hook::Hook;
+use super::kind::HookKind;
+use super::mini::MiniHook;
 use super::original::OriginalSlot;
 #[cfg(target_arch = "x86_64")]
 use super::save_registers::SavedRegisterHook;
+#[cfg(target_arch = "x86_64")]
+use super::save_registers::SavedRegsDispatch;
 #[cfg(target_arch = "x86_64")]
 use super::typed::TypedDetour;
 
@@ -97,10 +101,10 @@ pub unsafe fn detour_raw_by_name(
 }
 
 /// Set `original`, then apply `hook`; clear `original` again if that fails.
-unsafe fn apply_setting_original(
-    mut hook: Hook<'static>,
+unsafe fn apply_setting_original<H: HookKind>(
+    mut hook: H,
     original: Option<&dyn OriginalSlot>,
-) -> Result<Hook<'static>> {
+) -> Result<H> {
     if let Some(original) = original {
         original.set_original(hook.original_function().as_ptr());
     }
@@ -182,4 +186,93 @@ pub unsafe fn detour_by_name<M, D: TypedDetour<M>>(
     let mut hook = unsafe { Hook::by_name_typed(module, symbol, detour)? };
     unsafe { hook.apply_hook()? };
     Ok(hook)
+}
+
+/// Hooks the function at `target` with a [`MiniHook`] jumping straight to
+/// `destination` (no trampoline), and applies it: [`MiniHook::create`]
+/// followed by [`apply_hook`](MiniHook::apply_hook). `original` is set
+/// before the hook is applied, as for [`detour_raw`].
+///
+/// ```no_run
+/// use hooking::Original;
+/// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
+/// static ADD: Original<extern "C" fn(u64, u64) -> u64> = Original::new();
+/// extern "C" fn add_one_more(a: u64, b: u64) -> u64 {
+///     let add = unsafe { ADD.get() };
+///     add(a, b) + 1
+/// }
+/// let mut hook =
+///     unsafe { hooking::mini_detour(add as *mut u8, add_one_more as *mut u8, Some(&ADD)) }
+///         .unwrap();
+/// unsafe { hook.remove_hook().unwrap() };
+/// ```
+///
+/// # Safety
+/// As for [`MiniHook::create`], and as for applying the hook.
+pub unsafe fn mini_detour(
+    target: *mut u8,
+    destination: *mut u8,
+    original: Option<&dyn OriginalSlot>,
+) -> Result<MiniHook<'static>> {
+    let hook = unsafe { MiniHook::create(target, destination)? };
+    unsafe { apply_setting_original(hook, original) }
+}
+
+/// As [`mini_detour`], on the exported function `symbol` in `module`, or in
+/// any loaded module for `None`: [`MiniHook::by_name`] followed by
+/// [`apply_hook`](MiniHook::apply_hook).
+///
+/// # Safety
+/// As for [`MiniHook::by_name`], and as for applying the hook.
+pub unsafe fn mini_detour_by_name(
+    module: Option<&CStr>,
+    symbol: &CStr,
+    destination: *mut u8,
+    original: Option<&dyn OriginalSlot>,
+) -> Result<MiniHook<'static>> {
+    let hook = unsafe { MiniHook::by_name(module, symbol, destination)? };
+    unsafe { apply_setting_original(hook, original) }
+}
+
+/// Hooks the function at `target` with a save-registers hook calling
+/// `dispatch`, and applies it: [`Hook::create_save_registers`] followed by
+/// [`apply_hook`](Hook::apply_hook).
+///
+/// ```no_run
+/// use hooking::{DispatchResult, SavedRegs};
+/// # #[inline(never)] extern "C" fn double(a: u64) -> u64 { a * 2 }
+/// extern "C" fn dispatch(_: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult {
+///     let regs = SavedRegs { int_regs, sse_regs };
+///     regs.write_int(0, regs.read_int(0) + 1); // double(x) now doubles x + 1
+///     DispatchResult::Passthrough
+/// }
+/// let mut hook = unsafe { hooking::save_registers(double as *mut u8, dispatch) }.unwrap();
+/// unsafe { hook.remove_hook().unwrap() };
+/// ```
+///
+/// # Safety
+/// As for [`Hook::create_save_registers`], and as for applying the hook.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn save_registers(
+    target: *mut u8,
+    dispatch: SavedRegsDispatch,
+) -> Result<SavedRegisterHook<'static>> {
+    let hook = unsafe { Hook::create_save_registers(target, dispatch)? };
+    unsafe { apply_setting_original(hook, None) }
+}
+
+/// As [`save_registers`], on the exported function `symbol` in `module`, or
+/// in any loaded module for `None`.
+///
+/// # Safety
+/// As for [`Hook::create_save_registers_by_name`], and as for applying the
+/// hook.
+#[cfg(target_arch = "x86_64")]
+pub unsafe fn save_registers_by_name(
+    module: Option<&CStr>,
+    symbol: &CStr,
+    dispatch: SavedRegsDispatch,
+) -> Result<SavedRegisterHook<'static>> {
+    let hook = unsafe { Hook::create_save_registers_by_name(module, symbol, dispatch)? };
+    unsafe { apply_setting_original(hook, None) }
 }

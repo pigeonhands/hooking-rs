@@ -1,0 +1,261 @@
+//! `HookBuilder`'s targets (by byte pattern, by module offset) and its
+//! `original` slot, the free `mini_detour` / `save_registers`, and
+//! `original_as`.
+
+use std::ffi::{CString, c_void};
+use std::hint::black_box;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+use hooking::{HookBuilder, HookingError, Original};
+use stubbing::module::{Module, ModuleInfo, Pattern};
+
+type BinaryFn = extern "C" fn(u64, u64) -> u64;
+
+/// Defines a function long enough to hook, each with its own salt so the
+/// optimizer can't merge them.
+macro_rules! salted {
+    ($($name:ident = $salt:literal),* $(,)?) => {
+        $(
+            #[inline(never)]
+            extern "C" fn $name(a: u64, b: u64) -> u64 {
+                static SALT: u64 = $salt;
+                let salt = *black_box(&SALT);
+                let mut total = black_box(a);
+                for i in 0..black_box(b) {
+                    total = total.wrapping_mul(31).wrapping_add(i ^ salt);
+                }
+                total
+            }
+        )*
+    };
+}
+
+salted!(
+    by_offset = 12,
+    with_slot = 13,
+    mini_free = 14,
+    typed_original = 15
+);
+
+/// Unlike the salted functions, whose leading bytes match each other's
+/// (so a pattern unique while one of them is hooked may not be once it is
+/// removed), this one's code is its own.
+#[inline(never)]
+extern "C" fn by_pattern(a: u64, b: u64) -> u64 {
+    let mixed = black_box(a).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ black_box(b).rotate_left(17);
+    mixed.wrapping_add(0x0123_4567_89AB_CDEF) % 0xFFFF_FFFB
+}
+
+fn call(function: BinaryFn, a: u64, b: u64) -> u64 {
+    black_box(function)(a, b)
+}
+
+/// The test program's own module, as `HookBuilder` takes a module name.
+fn this_program() -> (CString, ModuleInfo) {
+    let exe = std::env::current_exe().unwrap();
+    let name = exe.file_name().unwrap().to_str().unwrap().to_owned();
+    let info = Module::find(&name).unwrap().info().unwrap();
+    (CString::new(name).unwrap(), info)
+}
+
+/// The shortest run of `function`'s leading bytes, written as a pattern,
+/// that first matches at `function` in `module`.
+fn unique_pattern(module: &ModuleInfo, function: BinaryFn) -> String {
+    let start = function as usize;
+    for len in 16..64 {
+        let bytes = unsafe { std::slice::from_raw_parts(start as *const u8, len) };
+        let text: Vec<String> = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        let text = text.join(" ");
+        let pattern: Pattern = text.parse().unwrap();
+        if module.find_pattern(&pattern).unwrap() == Some(start) {
+            return text;
+        }
+    }
+    panic!("no pattern of up to 64 bytes finds the function first");
+}
+
+static PATTERN_ORIGINAL: Original<BinaryFn> = Original::new();
+
+extern "C" fn pattern_detour(a: u64, b: u64) -> u64 {
+    let original = unsafe { PATTERN_ORIGINAL.get() };
+    original(a, b) + 1
+}
+
+#[test]
+fn a_pattern_finds_the_function_to_hook() {
+    let (module, info) = this_program();
+    let pattern = unique_pattern(&info, by_pattern);
+    let expected = call(by_pattern, 3, 5);
+
+    let mut hook = unsafe {
+        HookBuilder::pattern(&module, &pattern)
+            .original(&PATTERN_ORIGINAL)
+            .detour_raw(pattern_detour as *mut u8)
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call(by_pattern, 3, 5), expected + 1);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call(by_pattern, 3, 5), expected);
+}
+
+#[test]
+fn a_missing_pattern_is_an_error() {
+    let (module, _) = this_program();
+    // A run of `ud2`s that no compiled function holds.
+    let pattern = "0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B";
+    let error =
+        unsafe { HookBuilder::pattern(&module, pattern).detour_raw(pattern_detour as *mut u8) }
+            .unwrap_err();
+    assert!(
+        matches!(error, HookingError::PatternNotFound { .. }),
+        "{error}"
+    );
+
+    let error =
+        unsafe { HookBuilder::pattern(&module, "48 8B ZZ").detour_raw(pattern_detour as *mut u8) }
+            .unwrap_err();
+    assert!(matches!(error, HookingError::Pattern(_)), "{error}");
+}
+
+static OFFSET_ORIGINAL: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+extern "C" fn offset_detour(a: u64, b: u64) -> u64 {
+    let original: BinaryFn =
+        unsafe { std::mem::transmute(OFFSET_ORIGINAL.load(Ordering::Acquire)) };
+    original(a, b) * 2
+}
+
+#[test]
+fn an_offset_finds_the_function_to_hook() {
+    let (module, info) = this_program();
+    let offset = by_offset as *const () as usize - info.base;
+    let expected = call(by_offset, 4, 6);
+
+    let mut hook = unsafe {
+        HookBuilder::at_offset(&module, offset)
+            .original(&OFFSET_ORIGINAL)
+            .mini(offset_detour as *mut u8)
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call(by_offset, 4, 6), expected.wrapping_mul(2));
+    unsafe { hook.remove_hook().unwrap() };
+
+    let error =
+        unsafe { HookBuilder::at_offset(&module, info.size).mini(offset_detour as *mut u8) }
+            .unwrap_err();
+    assert!(
+        matches!(error, HookingError::OffsetOutsideModule { .. }),
+        "{error}"
+    );
+}
+
+static SLOT_ORIGINAL: Original<BinaryFn> = Original::new();
+
+extern "C" fn slot_detour(a: u64, b: u64) -> u64 {
+    let original = unsafe { SLOT_ORIGINAL.get() };
+    original(a, b) + 3
+}
+
+#[test]
+fn the_original_slot_is_filled_before_the_hook_is_applied() {
+    let hook = unsafe {
+        HookBuilder::at(with_slot as *mut u8)
+            .original(&SLOT_ORIGINAL)
+            .mini(slot_detour as *mut u8)
+    }
+    .unwrap();
+    assert!(!hook.is_applied());
+    assert_eq!(SLOT_ORIGINAL.as_ptr(), hook.original_function().as_ptr());
+}
+
+static MINI_ORIGINAL: Original<BinaryFn> = Original::new();
+
+extern "C" fn mini_detour_fn(a: u64, b: u64) -> u64 {
+    let original = unsafe { MINI_ORIGINAL.get() };
+    original(a, b) ^ 1
+}
+
+#[test]
+fn mini_detour_applies_the_hook() {
+    let expected = call(mini_free, 2, 9);
+    let mut hook = unsafe {
+        hooking::mini_detour(
+            mini_free as *mut u8,
+            mini_detour_fn as *mut u8,
+            Some(&MINI_ORIGINAL),
+        )
+    }
+    .unwrap();
+    assert!(hook.is_applied());
+    assert_eq!(call(mini_free, 2, 9), expected ^ 1);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call(mini_free, 2, 9), expected);
+}
+
+extern "C" fn returns_zero(_: u64, _: u64) -> u64 {
+    0
+}
+
+#[test]
+fn original_as_calls_the_original() {
+    let expected = call(typed_original, 7, 3);
+    let mut hook =
+        unsafe { HookBuilder::at(typed_original as *mut u8).detour_raw(returns_zero as *mut u8) }
+            .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call(typed_original, 7, 3), 0);
+    let original: BinaryFn = unsafe { hook.original_as() };
+    assert_eq!(original(7, 3), expected);
+    unsafe { hook.remove_hook().unwrap() };
+}
+
+#[cfg(target_arch = "x86_64")]
+mod save_registers {
+    use super::*;
+    use hooking::{DispatchResult, HookKind, SavedRegisterHook, SavedRegs};
+
+    salted!(free_fn = 21, as_hook_kind = 22);
+
+    extern "C" fn add_ten_to_first(
+        _original: usize,
+        int_regs: *mut u64,
+        sse_regs: *mut [u8; 16],
+    ) -> DispatchResult {
+        let regs = SavedRegs { int_regs, sse_regs };
+        regs.write_int(0, regs.read_int(0) + 10);
+        DispatchResult::passthrough()
+    }
+
+    #[test]
+    fn save_registers_applies_the_hook() {
+        let expected = call(free_fn, 11, 4);
+        let mut hook =
+            unsafe { hooking::save_registers(free_fn as *mut u8, add_ten_to_first) }.unwrap();
+        assert!(hook.is_applied());
+        assert_eq!(call(free_fn, 1, 4), expected);
+        unsafe { hook.remove_hook().unwrap() };
+    }
+
+    #[test]
+    fn a_saved_register_hook_is_a_hook_kind() {
+        let expected = call(as_hook_kind, 12, 2);
+        let mut hooks: Vec<Box<dyn HookKind>> = vec![Box::new(
+            unsafe {
+                <SavedRegisterHook as HookKind>::create(
+                    as_hook_kind as *mut u8,
+                    add_ten_to_first as *mut u8,
+                )
+            }
+            .unwrap(),
+        )];
+        for hook in &mut hooks {
+            unsafe { hook.apply_hook().unwrap() };
+        }
+        assert_eq!(call(as_hook_kind, 2, 2), expected);
+        for hook in &mut hooks {
+            unsafe { hook.remove_hook().unwrap() };
+        }
+    }
+}

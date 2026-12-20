@@ -98,6 +98,22 @@ impl<'a> MiniHook<'a> {
         self.data.original_fn_call_stub_data.as_non_null()
     }
 
+    /// The hooked function's original code as a function pointer of type
+    /// `F`, such as `extern "C" fn(i32) -> i32`.
+    ///
+    /// # Safety
+    /// `F` must be a function pointer with the hooked function's signature
+    /// and calling convention.
+    pub unsafe fn original_as<F: Copy>(&self) -> F {
+        const {
+            assert!(
+                size_of::<F>() == size_of::<*const c_void>(),
+                "the original is a function pointer"
+            )
+        };
+        unsafe { std::mem::transmute_copy(&self.original_function().as_ptr()) }
+    }
+
     /// Whether the hook is currently applied.
     pub fn is_applied(&self) -> bool {
         self.patch.is_applied()

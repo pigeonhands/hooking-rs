@@ -30,11 +30,16 @@
 //!   to a function whose signature matches it. `detour_raw` and
 //!   `detour_raw_by_name` return the hook already applied, after setting an
 //!   [`Original`] the detour calls the original through; the `Hook`
-//!   constructors leave applying it to you.
+//!   constructors leave applying it to you. [`mini_detour`] /
+//!   [`mini_detour_by_name`] do the same with a [`MiniHook`], and
+//!   [`Hook::original_as`] gives the original as a function pointer.
 //! - **Scoped hooks** — [`Guard::guard`] applies any hook and returns a
 //!   [`HookGuard`] that removes it when dropped.
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
-//!   ([`at`](HookBuilder::at) / [`by_name`](HookBuilder::by_name)), then a
+//!   ([`at`](HookBuilder::at), [`by_name`](HookBuilder::by_name),
+//!   [`symbol`](HookBuilder::symbol), [`pattern`](HookBuilder::pattern) for a
+//!   byte-pattern match in a module, or [`at_offset`](HookBuilder::at_offset)),
+//!   optionally an [`original`](HookBuilder::original) slot to fill, then a
 //!   detour.
 //! - **Signature-aware hooks** (x86-64) — [`HookBuilder::save_registers_call`]
 //!   takes a [`Signature`] (each argument's [`ArgClass`] and the
@@ -46,8 +51,8 @@
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
 //!   dispatch that returns a [`DispatchResult`] (pass through, or override the
-//!   return). The detour can be a raw function ([`HookBuilder::save_registers`])
-//!   or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
+//!   return). The detour can be a raw function ([`save_registers`],
+//!   [`HookBuilder::save_registers`]) or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
 //!   its own dispatch — no global state.
 //!
 //! # Example — a typed detour
@@ -232,9 +237,11 @@ cfg_select! {
     _ => {}
 }
 
+pub use error::{HookingError, Result};
 pub use hooks::{
     Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook, MiniHookData,
-    Original, OriginalSlot, detour_raw, detour_raw_by_name,
+    Original, OriginalSlot, PlacedCode, detour_raw, detour_raw_by_name, mini_detour,
+    mini_detour_by_name,
 };
 
 #[cfg(target_arch = "x86_64")]
@@ -242,7 +249,7 @@ pub use hooks::{
     ArgClass, ArgError, ArgSlot, ArgValue, ArgsOnly, Call, CallResult, Dispatch, DispatchResult,
     HookArg, HookArgs, HookReturn, Outcome, ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs,
     SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs, detour,
-    detour_by_name,
+    detour_by_name, save_registers, save_registers_by_name,
 };
 
 /// XORed with the original function's address, in the trampoline's second

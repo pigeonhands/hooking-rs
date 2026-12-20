@@ -32,8 +32,8 @@ mod typed;
 #[cfg(target_arch = "x86_64")]
 pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 #[cfg(target_arch = "x86_64")]
-pub use self::detour::{detour, detour_by_name};
-pub use self::detour::{detour_raw, detour_raw_by_name};
+pub use self::detour::{detour, detour_by_name, save_registers, save_registers_by_name};
+pub use self::detour::{detour_raw, detour_raw_by_name, mini_detour, mini_detour_by_name};
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 #[cfg(target_arch = "x86_64")]
@@ -56,12 +56,13 @@ fn find_symbol(
     module: Option<&core::ffi::CStr>,
     symbol: &core::ffi::CStr,
 ) -> crate::error::Result<core::ptr::NonNull<core::ffi::c_void>> {
-    let module = module
-        .map(|name| {
-            name.to_str().map_err(|_| {
-                stubbing::mem::MemoryError::InvalidName(name.to_string_lossy().into_owned())
-            })
-        })
-        .transpose()?;
+    let module = module.map(module_name).transpose()?;
     Ok(stubbing::module::Module::find_symbol(module, symbol)?)
+}
+
+/// A module name as text.
+fn module_name(name: &core::ffi::CStr) -> crate::error::Result<&str> {
+    Ok(name.to_str().map_err(|_| {
+        stubbing::mem::MemoryError::InvalidName(name.to_string_lossy().into_owned())
+    })?)
 }

@@ -7,17 +7,20 @@
 //! # extern "C" fn target(a: u64) -> u64 { a }
 //! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
 //! // Pick a target, then a detour kind:
-//! let mut hook = unsafe { HookBuilder::at(target as *mut u8).detour(detour as *mut u8) }.unwrap();
+//! let mut hook = unsafe { HookBuilder::at(target as *mut u8).detour_raw(detour as *mut u8) }.unwrap();
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
 use core::ffi::CStr;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use crate::error::{HookingError, Result};
 
 use super::hook::Hook;
+use super::original::OriginalSlot;
 use super::writer::HookWriter;
+use stubbing::module::{Module, Pattern};
 
 #[cfg(target_arch = "x86_64")]
 use super::call::{Call, Outcome, call_detour, registers_only};
@@ -28,32 +31,68 @@ use super::save_registers::{
 #[cfg(target_arch = "x86_64")]
 use super::signature::Signature;
 
-/// What a [`HookBuilder`] places a hook on: a resolved address, or a symbol to
-/// resolve (optionally within a named module).
+/// What a [`HookBuilder`] places a hook on: a resolved address, a symbol to
+/// resolve (optionally within a named module), the first match of a byte
+/// pattern in a module, or an offset into a module.
 enum Target<'t> {
     Address(*mut u8),
     Symbol {
         module: Option<&'t CStr>,
         symbol: &'t CStr,
     },
+    Pattern {
+        module: &'t CStr,
+        pattern: &'t str,
+    },
+    Offset {
+        module: &'t CStr,
+        offset: usize,
+    },
 }
 
 impl Target<'_> {
     /// Resolve to the function address to hook.
-    unsafe fn resolve(&self) -> Result<std::ptr::NonNull<c_void>> {
-        match self {
-            Target::Address(addr) => std::ptr::NonNull::new(*addr as *mut c_void)
-                .ok_or(HookingError::InvalidTarget(*addr as *const _)),
-            Target::Symbol { module, symbol } => super::find_symbol(*module, symbol),
+    unsafe fn resolve(&self) -> Result<NonNull<c_void>> {
+        match *self {
+            Target::Address(addr) => NonNull::new(addr as *mut c_void)
+                .ok_or(HookingError::InvalidTarget(addr as *const _)),
+            Target::Symbol { module, symbol } => super::find_symbol(module, symbol),
+            Target::Pattern { module, pattern } => {
+                let name = super::module_name(module)?;
+                let parsed: Pattern = pattern.parse()?;
+                let found = Module::find(name)?.info()?.find_pattern(&parsed)?;
+                let found = found.ok_or_else(|| HookingError::PatternNotFound {
+                    module: name.into(),
+                    pattern: pattern.into(),
+                })?;
+                NonNull::new(found as *mut c_void)
+                    .ok_or(HookingError::InvalidTarget(found as *const c_void))
+            }
+            Target::Offset { module, offset } => {
+                let name = super::module_name(module)?;
+                let info = Module::find(name)?.info()?;
+                let outside = || HookingError::OffsetOutsideModule {
+                    module: name.into(),
+                    offset,
+                };
+                if offset >= info.size {
+                    return Err(outside());
+                }
+                NonNull::new((info.base + offset) as *mut c_void).ok_or_else(outside)
+            }
         }
     }
 }
 
 /// Fluently configures and installs a hook.
 ///
-/// Pick a target with [`at`](Self::at) / [`by_name`](Self::by_name), optionally
-/// a custom [`writer`](Self::with_writer), then a terminal that chooses the
-/// detour kind: [`detour`](Self::detour) (a raw destination), or — on x86-64 —
+/// Pick a target with [`at`](Self::at), [`by_name`](Self::by_name),
+/// [`in_module`](Self::in_module), [`symbol`](Self::symbol),
+/// [`pattern`](Self::pattern) or [`at_offset`](Self::at_offset), optionally a
+/// custom [`writer`](Self::with_writer) and an [`original`](Self::original)
+/// slot to fill, then a terminal that chooses the detour kind:
+/// [`detour_raw`](Self::detour_raw) (a raw destination), [`mini`](Self::mini)
+/// (a raw destination, no trampoline), or — on x86-64 —
 /// [`typed_detour`](Self::typed_detour) (a closure whose types are the
 /// signature), [`save_registers_call`](Self::save_registers_call) (a closure
 /// over a runtime [`Signature`]), [`save_registers_fn`](Self::save_registers_fn)
@@ -77,14 +116,20 @@ impl Target<'_> {
 pub struct HookBuilder<'t, 'w> {
     target: Target<'t>,
     writer: HookWriter<'w>,
+    original: Option<&'t dyn OriginalSlot>,
 }
 
 impl<'t> HookBuilder<'t, 'static> {
     /// Hook the function at `target`, using the default arena and patcher.
     pub fn at(target: *mut u8) -> Self {
+        Self::new(Target::Address(target))
+    }
+
+    fn new(target: Target<'t>) -> Self {
         Self {
-            target: Target::Address(target),
+            target,
             writer: HookWriter::from_static(),
+            original: None,
         }
     }
 
@@ -100,18 +145,73 @@ impl<'t> HookBuilder<'t, 'static> {
 
     /// Hook the exported function `symbol`, resolved in `module`, or in any
     /// loaded module when `module` is `None`.
-    pub(crate) fn symbol(module: Option<&'t CStr>, symbol: &'t CStr) -> Self {
-        Self {
-            target: Target::Symbol { module, symbol },
-            writer: HookWriter::from_static(),
-        }
+    pub fn symbol(module: Option<&'t CStr>, symbol: &'t CStr) -> Self {
+        Self::new(Target::Symbol { module, symbol })
+    }
+
+    /// Hook the function at the first match of a byte `pattern` in the
+    /// loaded `module`: hex bytes separated by spaces, with `??` for any
+    /// byte (`"48 8B ?? ?? E8"`). Matched when a terminal installs the hook.
+    ///
+    /// ```no_run
+    /// use hooking::HookBuilder;
+    /// # extern "C" fn detour() {}
+    /// let hook = unsafe {
+    ///     HookBuilder::pattern(c"game.dll", "40 53 48 83 EC 20 8B D9 E8 ?? ?? ?? ??")
+    ///         .detour_raw(detour as *mut u8)
+    /// };
+    /// ```
+    pub fn pattern(module: &'t CStr, pattern: &'t str) -> Self {
+        Self::new(Target::Pattern { module, pattern })
+    }
+
+    /// Hook the function `offset` bytes into the loaded `module` (from its
+    /// base address): for a function found once in a disassembler.
+    pub fn at_offset(module: &'t CStr, offset: usize) -> Self {
+        Self::new(Target::Offset { module, offset })
     }
 }
 
 impl<'t, 'w> HookBuilder<'t, 'w> {
     /// Use a specific [`HookWriter`] (custom arena / patcher) for this hook.
-    pub fn with_writer(self, writer: HookWriter<'w>) -> Self {
-        Self { writer, ..self }
+    pub fn with_writer<'v>(self, writer: HookWriter<'v>) -> HookBuilder<'t, 'v> {
+        HookBuilder {
+            target: self.target,
+            writer,
+            original: self.original,
+        }
+    }
+
+    /// Store the hook's original function in `original` when the hook is
+    /// made, before it can be applied, so a detour never finds it unset.
+    ///
+    /// ```no_run
+    /// use hooking::{HookBuilder, Original};
+    ///
+    /// static ORIGINAL: Original<extern "C" fn(u64) -> u64> = Original::new();
+    /// # extern "C" fn target(a: u64) -> u64 { a }
+    /// extern "C" fn detour(a: u64) -> u64 {
+    ///     let original = unsafe { ORIGINAL.get() };
+    ///     original(a) + 1
+    /// }
+    /// let mut hook = unsafe {
+    ///     HookBuilder::at(target as *mut u8).original(&ORIGINAL).mini(detour as *mut u8)
+    /// }
+    /// .unwrap();
+    /// unsafe { hook.apply_hook().unwrap() };
+    /// ```
+    pub fn original(self, original: &'t dyn OriginalSlot) -> Self {
+        Self {
+            original: Some(original),
+            ..self
+        }
+    }
+
+    /// Fill the [`original`](Self::original) slot, if one was given.
+    fn record_original(&self, original_function: NonNull<c_void>) {
+        if let Some(slot) = self.original {
+            slot.set_original(original_function.as_ptr());
+        }
     }
 
     /// Install an ordinary detour: calls jump to `destination`, which must have
@@ -120,11 +220,13 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// # Safety
     /// The target must be a function at least as long as the patch, and
     /// `destination` must match its signature and calling convention.
-    pub unsafe fn detour(self, destination: *mut u8) -> Result<Hook<'w>> {
+    pub unsafe fn detour_raw(self, destination: *mut u8) -> Result<Hook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let destination = std::ptr::NonNull::new(destination as *mut c_void)
+        let destination = NonNull::new(destination as *mut c_void)
             .ok_or(HookingError::InvalidDestination(destination as *const _))?;
-        unsafe { self.writer.create_hook(target, destination) }
+        let hook = unsafe { self.writer.create_hook(target, destination)? };
+        self.record_original(hook.original_function());
+        Ok(hook)
     }
 
     /// Install a [`MiniHook`](super::MiniHook): a trampoline-less detour that
@@ -135,9 +237,11 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// `destination` must match its signature and calling convention.
     pub unsafe fn mini(self, destination: *mut u8) -> Result<super::MiniHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let destination = std::ptr::NonNull::new(destination as *mut c_void)
+        let destination = NonNull::new(destination as *mut c_void)
             .ok_or(HookingError::InvalidDestination(destination as *const _))?;
-        unsafe { self.writer.create_mini_hook(target, destination) }
+        let hook = unsafe { self.writer.create_mini_hook(target, destination)? };
+        self.record_original(hook.original_function());
+        Ok(hook)
     }
 
     /// Install a save-registers hook with a raw, signature-agnostic `dispatch`.
@@ -153,7 +257,10 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        unsafe { SavedRegisterHook::install(&self.writer, target, Detour::raw(dispatch)) }
+        let hook =
+            unsafe { SavedRegisterHook::install(&self.writer, target, Detour::raw(dispatch))? };
+        self.record_original(hook.original_function());
+        Ok(hook)
     }
 
     /// Install a save-registers hook whose detour is a Rust closure. The closure
@@ -168,7 +275,10 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
         let target = unsafe { self.target.resolve()? };
-        unsafe { SavedRegisterHook::install(&self.writer, target, Detour::closure(detour)) }
+        let hook =
+            unsafe { SavedRegisterHook::install(&self.writer, target, Detour::closure(detour))? };
+        self.record_original(hook.original_function());
+        Ok(hook)
     }
 
     /// Install a save-registers hook whose detour reads the call through

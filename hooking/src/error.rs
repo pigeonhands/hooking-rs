@@ -41,6 +41,32 @@ pub enum HookingError {
     #[error("Provided destination for hook {0:?} is invalid")]
     InvalidDestination(*const c_void),
 
+    /// A byte pattern given to
+    /// [`HookBuilder::pattern`](crate::HookBuilder::pattern) couldn't be
+    /// parsed.
+    #[error(transparent)]
+    Pattern(#[from] stubbing::module::PatternError),
+
+    /// A byte pattern matched nowhere in the module searched.
+    #[error("pattern {pattern:?} not found in {module}")]
+    PatternNotFound {
+        /// The module searched.
+        module: String,
+        /// The pattern, as given.
+        pattern: String,
+    },
+
+    /// An offset given to
+    /// [`HookBuilder::at_offset`](crate::HookBuilder::at_offset) is past the
+    /// end of its module.
+    #[error("offset {offset:#x} is outside {module}")]
+    OffsetOutsideModule {
+        /// The module.
+        module: String,
+        /// The offset given.
+        offset: usize,
+    },
+
     /// An operation that needs an applied hook was run on one that isn't
     /// currently hooked.
     #[error("Tried to enable hook that is not hooked.")]

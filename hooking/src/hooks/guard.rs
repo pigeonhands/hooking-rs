@@ -23,8 +23,7 @@ use super::HookKind;
 use crate::error::Result;
 
 /// Applies a hook and guards it: the returned [`HookGuard`] removes the hook
-/// when dropped. Implemented for every [`HookKind`] and, on x86-64, for
-/// [`SavedRegisterHook`](super::SavedRegisterHook).
+/// when dropped. Implemented for every [`HookKind`].
 pub trait Guard: Sized {
     /// Applies the hook (if it isn't already) and returns a guard that removes
     /// it when dropped.
@@ -39,13 +38,6 @@ pub trait Guard: Sized {
 impl<T: HookKind> Guard for T {
     unsafe fn guard(self) -> Result<HookGuard<Self>> {
         unsafe { HookGuard::apply_with(self, T::apply_hook, T::remove_hook) }
-    }
-}
-
-#[cfg(target_arch = "x86_64")]
-impl Guard for super::SavedRegisterHook<'_> {
-    unsafe fn guard(self) -> Result<HookGuard<Self>> {
-        unsafe { HookGuard::apply_with(self, |hook| hook.apply_hook(), |hook| hook.remove_hook()) }
     }
 }
 

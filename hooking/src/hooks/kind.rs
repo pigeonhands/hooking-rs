@@ -128,3 +128,63 @@ impl HookKind for MiniHook<'_> {
         unsafe { MiniHook::remove_hook(self) }
     }
 }
+
+/// A save-registers hook as a [`HookKind`]: `destination` is a
+/// [`SavedRegsDispatch`](super::SavedRegsDispatch).
+#[cfg(target_arch = "x86_64")]
+impl HookKind for super::SavedRegisterHook<'_> {
+    /// Create a save-registers hook on `target` whose dispatch is
+    /// `destination`.
+    ///
+    /// # Safety
+    /// As for [`Hook::create_save_registers`], with `destination` a
+    /// [`SavedRegsDispatch`](super::SavedRegsDispatch).
+    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
+        let dispatch = unsafe { dispatch_at(destination)? };
+        unsafe { Hook::create_save_registers(target, dispatch) }
+    }
+
+    /// As [`create`](Self::create), on `symbol`.
+    ///
+    /// # Safety
+    /// As for [`Hook::create_save_registers_by_name`], with `destination` a
+    /// [`SavedRegsDispatch`](super::SavedRegsDispatch).
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+        let dispatch = unsafe { dispatch_at(destination)? };
+        unsafe { Hook::create_save_registers_by_name(module, symbol, dispatch) }
+    }
+
+    fn target(&self) -> NonNull<c_void> {
+        self.data.symbol_address
+    }
+
+    fn original_function(&self) -> NonNull<c_void> {
+        Hook::original_function(self)
+    }
+
+    fn is_applied(&self) -> bool {
+        Hook::is_applied(self)
+    }
+
+    unsafe fn apply_hook(&mut self) -> Result<()> {
+        unsafe { Hook::apply_hook(self) }
+    }
+
+    unsafe fn remove_hook(&mut self) -> Result<()> {
+        unsafe { Hook::remove_hook(self) }
+    }
+}
+
+/// `destination` as a dispatch function.
+///
+/// # Safety
+/// `destination`, if not null, must be a `SavedRegsDispatch`.
+#[cfg(target_arch = "x86_64")]
+unsafe fn dispatch_at(destination: *mut u8) -> Result<super::SavedRegsDispatch> {
+    if destination.is_null() {
+        return Err(crate::error::HookingError::InvalidDestination(
+            destination as *const c_void,
+        ));
+    }
+    Ok(unsafe { std::mem::transmute::<*mut u8, super::SavedRegsDispatch>(destination) })
+}
