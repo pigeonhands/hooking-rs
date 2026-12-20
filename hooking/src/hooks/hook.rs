@@ -207,3 +207,8 @@ pub struct HookData<'a> {
     /// can restore them; as long as `patch_data`. Copied by [`Hook::new`].
     pub original_instructions: Vec<u8>,
 }
+
+// The hooked function's address, which any thread may call or patch
+// through the hook's patcher.
+unsafe impl Send for HookData<'_> {}
+unsafe impl Sync for HookData<'_> {}

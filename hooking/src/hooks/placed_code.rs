@@ -17,6 +17,10 @@ pub struct PlacedCode<'a> {
     arena: PhantomData<&'a ()>,
 }
 
+// An address and length of code in an arena, which any thread may read.
+unsafe impl Send for PlacedCode<'_> {}
+unsafe impl Sync for PlacedCode<'_> {}
+
 impl<'a> PlacedCode<'a> {
     /// Part `part` of a placed stub.
     pub(crate) fn of(placed: &Placed<'a>, part: impl AsPart + Copy) -> Self {

@@ -59,6 +59,11 @@ pub struct MiniHookData<'a> {
     pub original_instructions: Vec<u8>,
 }
 
+// The hooked function's address, which any thread may call or patch
+// through the hook's patcher.
+unsafe impl Send for MiniHookData<'_> {}
+unsafe impl Sync for MiniHookData<'_> {}
+
 impl MiniHook<'static> {
     /// Create a mini hook on `symbol` in `module`, or in any loaded module
     /// when `module` is `None`, using the default arena and patcher.

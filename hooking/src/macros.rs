@@ -4,45 +4,23 @@
 use crate::error::{HookingError, Result};
 use crate::{Hook, HookKind};
 use std::ffi::{CStr, c_void};
-use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
-use std::sync::{Mutex, MutexGuard, OnceLock};
-
-/// A hook wrapper that is `Send + Sync` so it can live in a `static`, derefing
-/// to the wrapped hook.
-#[derive(Debug)]
-#[repr(transparent)]
-pub struct MacroHook<H = Hook<'static>>(H);
-
-unsafe impl<H> Send for MacroHook<H> {}
-unsafe impl<H> Sync for MacroHook<H> {}
-impl<H> DerefMut for MacroHook<H> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
-    }
-}
-
-impl<H> Deref for MacroHook<H> {
-    type Target = H;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The hook created by a `#[hook]` or `#[mini_hook]`, set once when the
 /// program starts.
 pub struct StaticHook<H = Hook<'static>>(OnceLock<Initialized<H>>);
 
 struct Initialized<H> {
-    hook: Mutex<MacroHook<H>>,
+    hook: Mutex<H>,
     /// Kept outside the mutex so hooks can read it without locking.
     original_function: NonNull<c_void>,
 }
 
-// The original function is only ever called, never written through.
-unsafe impl<H> Send for Initialized<H> {}
-unsafe impl<H> Sync for Initialized<H> {}
+// The original function is only ever called, never written through; the
+// hook is behind the mutex.
+unsafe impl<H: Send> Send for Initialized<H> {}
+unsafe impl<H: Send> Sync for Initialized<H> {}
 
 impl<H> StaticHook<H> {
     /// Creates an uninitialized static hook; it is filled in by `init_hook`.
@@ -52,7 +30,12 @@ impl<H> StaticHook<H> {
 
     fn hook(&'static self) -> Result<StaticHookGuard<H>> {
         let initialized = self.0.get().ok_or(HookingError::NotHooked)?;
-        Ok(initialized.hook.lock().unwrap())
+        // A panic while the hook was locked leaves it usable: its state is
+        // whatever the patcher last wrote.
+        Ok(initialized
+            .hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -63,7 +46,7 @@ impl<H> Default for StaticHook<H> {
 }
 
 /// A locked, mutable borrow of the hook inside a [`StaticHook`].
-pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, MacroHook<H>>;
+pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, H>;
 
 /// Called by `#[hook]` and `#[mini_hook]` when the program starts.
 ///
@@ -85,7 +68,7 @@ pub unsafe fn init_hook<H: HookKind>(
     };
     let initialized = Initialized {
         original_function: hook.original_function(),
-        hook: Mutex::new(MacroHook(hook)),
+        hook: Mutex::new(hook),
     };
 
     if static_hook.0.set(initialized).is_err() {
@@ -123,6 +106,16 @@ mod tests {
     use super::*;
 
     extern "C" fn detour() {}
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn hooks_can_live_in_statics() {
+        assert_send_sync::<crate::Hook<'static>>();
+        assert_send_sync::<crate::MiniHook<'static>>();
+        assert_send_sync::<StaticHook<crate::Hook<'static>>>();
+        assert_send_sync::<StaticHook<crate::MiniHook<'static>>>();
+    }
 
     #[test]
     fn a_missing_symbol_leaves_the_hook_unset() {
