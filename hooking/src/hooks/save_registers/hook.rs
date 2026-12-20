@@ -237,6 +237,33 @@ impl<'a> SavedRegisterHook<'a> {
         Ok(())
     }
 
+    /// The hook as a plain [`Hook`] whose current detour stays installed for
+    /// good: it can no longer be swapped, and dropping the `Hook` leaves it
+    /// in place rather than passing calls through. The detours it has had
+    /// are leaked.
+    ///
+    /// ```no_run
+    /// # #[cfg(target_arch = "x86_64")] {
+    /// use hooking::{DispatchResult, Hook};
+    /// # extern "C" fn target(a: u64) -> u64 { a }
+    /// # extern "C" fn dispatch(_: usize, _: *mut u64, _: *mut [u8; 16]) -> DispatchResult {
+    /// #     DispatchResult::Passthrough
+    /// # }
+    /// let hook: Hook<'static> =
+    ///     unsafe { Hook::create_save_registers(target as *mut u8, dispatch) }.unwrap().into_hook();
+    /// # }
+    /// ```
+    pub fn into_hook(self) -> Hook<'a> {
+        let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is never used or dropped again, so each field is
+        // moved out once; `retired` only frees its buffer, leaking the
+        // detours, and the cell keeps the current one.
+        unsafe {
+            drop(std::ptr::read(&this.retired));
+            std::ptr::read(&this.hook)
+        }
+    }
+
     /// Drop the hook and free every detour it has had, the current one
     /// included. Later calls, if the hook is still applied, pass straight
     /// through to the original.

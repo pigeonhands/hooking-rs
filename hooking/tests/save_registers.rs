@@ -532,3 +532,28 @@ fn detours_swap_while_the_function_is_called() {
     }
     assert_eq!(swapped_while_called(5), 5);
 }
+
+#[inline(never)]
+extern "C" fn kept_as_hook(a: u64) -> u64 {
+    std::hint::black_box(a) + 3
+}
+
+/// `into_hook` keeps the detour installed, even once the `Hook` is dropped.
+#[test]
+fn into_hook_keeps_the_detour() {
+    let _serial = serial();
+    let mut hook = unsafe {
+        hooking::HookBuilder::at(kept_as_hook as *mut u8)
+            .save_registers_fn(|_| DispatchResult::OverrideInt(99))
+    }
+    .unwrap()
+    .into_hook();
+    unsafe { hook.apply_hook().unwrap() };
+    let call = std::hint::black_box(kept_as_hook as extern "C" fn(u64) -> u64);
+    assert_eq!(call(1), 99);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call(1), 4);
+    unsafe { hook.apply_hook().unwrap() };
+    drop(hook);
+    assert_eq!(call(1), 99);
+}
