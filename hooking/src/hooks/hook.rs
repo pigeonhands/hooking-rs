@@ -96,8 +96,8 @@ impl Hook<'static> {
     pub unsafe fn create_save_registers(
         target: *mut u8,
         dispatch: SavedRegsDispatch,
-    ) -> Result<Self> {
-        Ok(unsafe { HookBuilder::at(target).save_registers(dispatch)? }.into())
+    ) -> Result<super::SavedRegisterHook<'static>> {
+        unsafe { HookBuilder::at(target).save_registers(dispatch) }
     }
 }
 

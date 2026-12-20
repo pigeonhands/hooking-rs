@@ -17,7 +17,7 @@ use super::PlacedCode;
 use super::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
 use super::save_registers::{
-    SaveRegsEntry, SavedRegsDispatch, raw_entry, save_registers_trampoline,
+    Detour, SavedRegisterHook, SavedRegsDispatch, save_registers_trampoline,
 };
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
@@ -85,15 +85,10 @@ impl<'a> HookWriter<'a> {
         &self,
         target: *mut u8,
         dispatch: SavedRegsDispatch,
-    ) -> Result<Hook<'a>> {
+    ) -> Result<SavedRegisterHook<'a>> {
         let target = NonNull::new(target as *mut c_void)
             .ok_or(HookingError::InvalidTarget(target as *const _))?;
-        unsafe {
-            self.install_save_registers(
-                target,
-                [raw_entry as SaveRegsEntry as usize, dispatch as usize],
-            )
-        }
+        unsafe { SavedRegisterHook::install(self, target, Detour::raw(dispatch)) }
     }
 
     /// Installs a save-registers hook on an already-resolved `target`, baking in
@@ -125,14 +120,9 @@ impl<'a> HookWriter<'a> {
         module: Option<&CStr>,
         symbol: &CStr,
         dispatch: SavedRegsDispatch,
-    ) -> Result<Hook<'a>> {
-        unsafe {
-            let target = super::find_symbol(module, symbol)?;
-            self.install_save_registers(
-                target,
-                [raw_entry as SaveRegsEntry as usize, dispatch as usize],
-            )
-        }
+    ) -> Result<SavedRegisterHook<'a>> {
+        let target = super::find_symbol(module, symbol)?;
+        unsafe { SavedRegisterHook::install(self, target, Detour::raw(dispatch)) }
     }
 
     /// Like [`Hook::by_name`], but uses this writer's arena and patcher.
