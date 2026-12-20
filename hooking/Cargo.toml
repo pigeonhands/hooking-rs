@@ -25,8 +25,5 @@ ctor = "1.0.7"
 [dev-dependencies]
 stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format"] }
 
-[target.'cfg(windows)'.profile.dev]
-split-debuginfo = "packed" # Or "off" to keep it all in the binary
-
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.182"

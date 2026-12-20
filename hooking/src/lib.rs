@@ -192,6 +192,15 @@
 //! information, so exceptions and backtraces may not get through a hooked
 //! function's trampoline. See stubbing's crate documentation.
 
+#[cfg(not(all(
+    any(target_os = "linux", target_os = "windows"),
+    any(target_arch = "x86", target_arch = "x86_64")
+)))]
+compile_error!(
+    "hooking supports Linux and Windows on x86 and x86_64; this target is neither (the live \
+     patch writers it hooks with exist only there)"
+);
+
 pub mod asm;
 pub mod error;
 pub mod hooks;
