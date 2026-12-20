@@ -27,9 +27,13 @@ mod win64;
 #[cfg(windows)]
 use self::win64 as abi;
 
+mod hook;
+
 use self::abi::call_original_trampoline;
 pub(in crate::hooks) use self::abi::save_registers_trampoline;
 pub use self::abi::{INT_ARG_REGS, SSE_ARG_REGS};
+pub use self::hook::{Dispatch, SavedRegisterHook};
+pub(in crate::hooks) use self::hook::{box_detour, closure_entry};
 
 /// A per-hook save-registers entry. The fixed dispatch shim reads it, together
 /// with a data pointer, from the hook's own context (placed just before the

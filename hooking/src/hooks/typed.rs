@@ -7,9 +7,10 @@ use core::ffi::CStr;
 
 use crate::error::{HookingError, Result};
 
-use super::builder::{HookBuilder, SavedRegisterHook};
+use super::builder::HookBuilder;
 use super::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 use super::hook::Hook;
+use super::save_registers::SavedRegisterHook;
 use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 
 /// A type a hooked function's argument can be read as.

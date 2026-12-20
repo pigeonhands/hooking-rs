@@ -5,10 +5,10 @@ use core::ffi::CStr;
 
 use crate::error::Result;
 
-#[cfg(target_arch = "x86_64")]
-use super::builder::SavedRegisterHook;
 use super::hook::Hook;
 use super::original::OriginalSlot;
+#[cfg(target_arch = "x86_64")]
+use super::save_registers::SavedRegisterHook;
 #[cfg(target_arch = "x86_64")]
 use super::typed::TypedDetour;
 

@@ -24,7 +24,7 @@
 
 use std::cell::Cell;
 
-use super::builder::Dispatch;
+use super::save_registers::Dispatch;
 use super::save_registers::{
     CallResult, DispatchResult, INT_ARG_REGS, SSE_ARG_REGS, SavedRegs, call_with_saved_regs,
 };
