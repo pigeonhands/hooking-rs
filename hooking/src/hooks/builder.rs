@@ -23,8 +23,7 @@ use super::writer::HookWriter;
 use super::call::{Call, Outcome, call_detour};
 #[cfg(target_arch = "x86_64")]
 use super::save_registers::{
-    Dispatch, DispatchResult, SaveRegsEntry, SavedRegisterHook, SavedRegsDispatch, box_detour,
-    closure_entry, raw_entry,
+    Detour, Dispatch, DispatchResult, SavedRegisterHook, SavedRegsDispatch,
 };
 #[cfg(target_arch = "x86_64")]
 use super::signature::Signature;
@@ -142,9 +141,9 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     }
 
     /// Install a save-registers hook with a raw, signature-agnostic `dispatch`.
-    /// No allocation: the returned [`SavedRegisterHook`] has no owned closure
-    /// (its `detour` is `None`), and still lets the dispatch be swapped later
-    /// with [`set_dispatch`](SavedRegisterHook::set_dispatch).
+    /// The returned [`SavedRegisterHook`] owns no closure, and lets the
+    /// dispatch be swapped later with
+    /// [`set_dispatch`](SavedRegisterHook::set_dispatch).
     ///
     /// # Safety
     /// The target must point to the start of a function.
@@ -154,10 +153,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let arena = self.writer.arena;
-        let context = [raw_entry as SaveRegsEntry as usize, dispatch as usize];
-        let hook = unsafe { self.writer.install_save_registers(target, context)? };
-        Ok(SavedRegisterHook::new(hook, arena, None))
+        unsafe { SavedRegisterHook::install(&self.writer, target, Detour::raw(dispatch)) }
     }
 
     /// Install a save-registers hook whose detour is a Rust closure. The closure
@@ -172,17 +168,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
         let target = unsafe { self.target.resolve()? };
-        let arena = self.writer.arena;
-        let detour_ptr = box_detour(detour);
-        let context = [closure_entry as SaveRegsEntry as usize, detour_ptr as usize];
-        match unsafe { self.writer.install_save_registers(target, context) } {
-            Ok(hook) => Ok(SavedRegisterHook::new(hook, arena, Some(detour_ptr))),
-            Err(e) => {
-                // Installation failed; reclaim the closure so it isn't leaked.
-                drop(unsafe { Box::from_raw(detour_ptr) });
-                Err(e)
-            }
-        }
+        unsafe { SavedRegisterHook::install(&self.writer, target, Detour::closure(detour)) }
     }
 
     /// Install a save-registers hook whose detour reads the call through

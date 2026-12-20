@@ -3,9 +3,12 @@
 
 use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
+use std::panic::AssertUnwindSafe;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::arena::CodeArena;
 use crate::error::Result;
+use crate::hooks::HookWriter;
 use crate::hooks::call::{Call, Outcome, call_detour};
 use crate::hooks::hook::Hook;
 use crate::hooks::signature::Signature;
@@ -20,43 +23,108 @@ pub struct Dispatch<'a> {
     pub regs: &'a SavedRegs,
 }
 
-pub(in crate::hooks) type BoxedDetour =
-    Box<dyn Fn(Dispatch) -> DispatchResult + Send + Sync + 'static>;
+/// A detour the hook's cell points at: the entry the dispatch shim calls,
+/// its data, and how to free that data.
+pub(in crate::hooks) struct Detour {
+    entry: SaveRegsEntry,
+    data: *mut c_void,
+    /// Frees `data`, or does nothing for a raw dispatch.
+    free: unsafe fn(*mut c_void),
+}
 
-/// The [`SaveRegsEntry`] for a closure detour: `data` is a `*mut BoxedDetour`.
-pub(in crate::hooks) extern "C" fn closure_entry(
+impl Detour {
+    /// A raw dispatch function.
+    pub(in crate::hooks) fn raw(dispatch: SavedRegsDispatch) -> Self {
+        unsafe fn keep(_: *mut c_void) {}
+        Self {
+            entry: raw_entry,
+            data: dispatch as *mut c_void,
+            free: keep,
+        }
+    }
+
+    /// A closure, boxed once and called through an entry made for its type.
+    pub(in crate::hooks) fn closure<F>(detour: F) -> Self
+    where
+        F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
+    {
+        unsafe fn free<F>(data: *mut c_void) {
+            drop(unsafe { Box::from_raw(data.cast::<F>()) });
+        }
+        Self {
+            entry: closure_entry::<F>,
+            data: Box::into_raw(Box::new(detour)).cast(),
+            free: free::<F>,
+        }
+    }
+}
+
+/// The [`SaveRegsEntry`] for a closure detour of type `F`: `data` is a
+/// `*const F`. A panic in the closure passes the call through to the
+/// original, as it can't unwind into the hooked code.
+extern "C" fn closure_entry<F>(
+    original: usize,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+    data: *mut c_void,
+) -> DispatchResult
+where
+    F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
+{
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the cell points at this entry only with an `F` as data,
+        // which stays alive while the hook can reach it.
+        let detour = unsafe { &*data.cast::<F>() };
+        let regs = SavedRegs { int_regs, sse_regs };
+        detour(Dispatch {
+            original,
+            regs: &regs,
+        })
+    }))
+    .unwrap_or(DispatchResult::Passthrough)
+}
+
+/// Where a [`SavedRegisterHook`]'s code finds its detour: written into the
+/// code once, as the context's data, and never freed, as the code can reach
+/// it for as long as the hook may be applied.
+struct DetourCell {
+    current: AtomicPtr<Detour>,
+}
+
+/// The [`SaveRegsEntry`] the code of every [`SavedRegisterHook`] calls:
+/// `data` is its `DetourCell`, which names the detour to run (or none, to
+/// pass through).
+extern "C" fn cell_entry(
     original: usize,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
 ) -> DispatchResult {
-    let detour = unsafe { &*(data as *const BoxedDetour) };
-    let regs = SavedRegs { int_regs, sse_regs };
-    detour(Dispatch {
-        original,
-        regs: &regs,
-    })
-}
-
-/// Box a detour closure down to a thin pointer for the context data slot: that
-/// slot holds one pointer, but `dyn Fn` is a fat pointer, so box the boxed
-/// trait object and store the (thin) pointer to it.
-pub(in crate::hooks) fn box_detour<F>(detour: F) -> *mut BoxedDetour
-where
-    F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
-{
-    let detour: BoxedDetour = Box::new(detour);
-    Box::into_raw(Box::new(detour))
+    // SAFETY: the cell is never freed, and a detour it points at is only
+    // freed once no call can be running it.
+    let cell = unsafe { &*data.cast::<DetourCell>() };
+    let detour = cell.current.load(Ordering::Acquire);
+    match unsafe { detour.as_ref() } {
+        Some(detour) => (detour.entry)(original, int_regs, sse_regs, detour.data),
+        None => DispatchResult::Passthrough,
+    }
 }
 
 /// A save-registers hook, as returned by [`HookBuilder::save_registers`](crate::HookBuilder::save_registers) (a raw
 /// dispatch — no allocation, `detour` is `None`) and
 /// [`HookBuilder::save_registers_fn`](crate::HookBuilder::save_registers_fn) (a closure it owns).
 ///
-/// Dropping it doesn't remove the hook. A closure is freed on drop only if
-/// the hook isn't applied; if it is, later calls pass straight through to
-/// the original and the closure is leaked, as a call may still be running
-/// it. Call [`remove_hook`](Hook::remove_hook) first to free it.
+/// The hook's code reaches its detour through a cell, so swapping the
+/// detour ([`set_detour`](Self::set_detour), [`set_dispatch`](Self::set_dispatch))
+/// is a single atomic store, safe while the function is being called on
+/// other threads. A call that read the old detour may still be running it,
+/// though, even after the hook is removed, so a replaced closure is not
+/// freed: the hook keeps it until it is dropped, and then leaks it.
+/// [`free_detour_quiescent`](Self::free_detour_quiescent) frees them all,
+/// for a caller that knows no call is in flight.
+///
+/// Dropping it doesn't remove the hook: if it is still applied, later
+/// calls pass straight through to the original.
 ///
 /// It derefs to the underlying [`Hook`], so `apply_hook` / `remove_hook` /
 /// `original_function` work directly; converts to a bare [`Hook`] with
@@ -77,70 +145,74 @@ where
 /// ```
 pub struct SavedRegisterHook<'a> {
     hook: Hook<'a>,
-    /// Address of this hook's context slot (`original - 16`).
-    context_at: usize,
-    /// The arena the hook's code lives in, used to rewrite the context slot.
-    arena: &'a dyn CodeArena,
-    /// The owned closure, if the detour is one; `None` for a raw `fn`.
-    detour: Option<*mut BoxedDetour>,
+    /// Where the hook's code finds its detour.
+    cell: &'static DetourCell,
+    /// Detours replaced while the hook lived: a call may still be running
+    /// them.
+    retired: Vec<*mut Detour>,
 }
 
-// The detour is `Send + Sync`, so the hook that owns it is too.
+// The detours are `Send + Sync`, so the hook that owns them is too.
 unsafe impl Send for SavedRegisterHook<'_> {}
 unsafe impl Sync for SavedRegisterHook<'_> {}
 
 impl<'a> SavedRegisterHook<'a> {
-    pub(in crate::hooks) fn new(
-        hook: Hook<'a>,
-        arena: &'a dyn CodeArena,
-        detour: Option<*mut BoxedDetour>,
-    ) -> Self {
-        let context_at =
-            hook.original_function().as_ptr() as usize - 2 * std::mem::size_of::<usize>();
-        Self {
-            hook,
-            context_at,
-            arena,
-            detour,
+    /// Place a save-registers hook on `target` that runs `detour`.
+    pub(in crate::hooks) unsafe fn install(
+        writer: &HookWriter<'a>,
+        target: NonNull<c_void>,
+        detour: Detour,
+    ) -> Result<Self> {
+        let detour = Box::into_raw(Box::new(detour));
+        let cell: &'static DetourCell = Box::leak(Box::new(DetourCell {
+            current: AtomicPtr::new(detour),
+        }));
+        let context = [
+            cell_entry as SaveRegsEntry as usize,
+            cell as *const _ as usize,
+        ];
+        match unsafe { writer.install_save_registers(target, context) } {
+            Ok(hook) => Ok(Self {
+                hook,
+                cell,
+                retired: Vec::new(),
+            }),
+            Err(error) => {
+                // Nothing can reach the detour; the cell stays leaked.
+                unsafe { free_detour(detour) };
+                Err(error)
+            }
         }
     }
 
-    /// Overwrite this hook's `[entry_fn, data]` context slot through the arena
-    /// (which writes via its writable view of the hook's code).
-    unsafe fn write_context(&self, context: [usize; 2]) -> Result<()> {
-        let mut bytes = [0u8; 16];
-        bytes[..8].copy_from_slice(&context[0].to_ne_bytes());
-        bytes[8..].copy_from_slice(&context[1].to_ne_bytes());
-        Ok(unsafe { self.arena.write_at(self.context_at, &bytes) }?)
-    }
-
-    fn free_detour(&mut self) {
-        if let Some(ptr) = self.detour.take() {
-            drop(unsafe { Box::from_raw(ptr) });
+    /// Point the hook at `detour`, keeping the one it replaces.
+    fn swap(&mut self, detour: Detour) {
+        let new = Box::into_raw(Box::new(detour));
+        let old = self.cell.current.swap(new, Ordering::AcqRel);
+        if !old.is_null() {
+            self.retired.push(old);
         }
     }
 
-    /// Replace the detour with a raw dispatch function, freeing any previously
-    /// owned closure. Takes effect on the next call to the hooked function.
+    /// Replace the detour with a raw dispatch function. Takes effect on the
+    /// next call, and may be done while the function is called on other
+    /// threads; the replaced detour is kept (see [`SavedRegisterHook`]).
     ///
     /// # Safety
     /// `dispatch` must handle the target's calling convention (as for
-    /// [`HookBuilder::save_registers`](crate::HookBuilder::save_registers)), and the hooked function must not be
-    /// called concurrently during the swap.
+    /// [`HookBuilder::save_registers`](crate::HookBuilder::save_registers)).
     pub unsafe fn set_dispatch(&mut self, dispatch: SavedRegsDispatch) -> Result<()> {
-        unsafe { self.write_context([raw_entry as SaveRegsEntry as usize, dispatch as usize])? };
-        self.free_detour();
+        self.swap(Detour::raw(dispatch));
         Ok(())
     }
 
     /// Replace the detour with a [`Call`] detour reading calls through
-    /// `signature`, as [`HookBuilder::save_registers_call`](crate::HookBuilder::save_registers_call) installs. The hook
-    /// owns it, freeing any previously owned closure; takes effect on the next
-    /// call.
+    /// `signature`, as [`HookBuilder::save_registers_call`](crate::HookBuilder::save_registers_call)
+    /// installs. Takes effect on the next call, as
+    /// [`set_dispatch`](Self::set_dispatch) does.
     ///
     /// # Safety
-    /// `signature` must describe the hooked function, and the function must not
-    /// be called concurrently during the swap.
+    /// `signature` must describe the hooked function.
     pub unsafe fn set_call_detour<F>(&mut self, signature: Signature, detour: F) -> Result<()>
     where
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
@@ -148,30 +220,51 @@ impl<'a> SavedRegisterHook<'a> {
         unsafe { self.set_detour(call_detour(signature, detour)) }
     }
 
-    /// Replace the detour with a Rust closure, which this hook now owns, freeing
-    /// any previously owned closure. Takes effect on the next call.
+    /// Replace the detour with a Rust closure, which this hook now owns.
+    /// Takes effect on the next call, as [`set_dispatch`](Self::set_dispatch)
+    /// does.
     ///
     /// # Safety
-    /// The hooked function must not be called concurrently during the swap.
+    /// The closure must handle the hooked function's calls (as for
+    /// [`HookBuilder::save_registers_fn`](crate::HookBuilder::save_registers_fn)).
     pub unsafe fn set_detour<F>(&mut self, detour: F) -> Result<()>
     where
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
-        let detour_ptr = box_detour(detour);
-        match unsafe {
-            self.write_context([closure_entry as SaveRegsEntry as usize, detour_ptr as usize])
-        } {
-            Ok(()) => {
-                self.free_detour();
-                self.detour = Some(detour_ptr);
-                Ok(())
-            }
-            Err(e) => {
-                drop(unsafe { Box::from_raw(detour_ptr) });
-                Err(e)
-            }
+        self.swap(Detour::closure(detour));
+        Ok(())
+    }
+
+    /// Drop the hook and free every detour it has had, the current one
+    /// included. Later calls, if the hook is still applied, pass straight
+    /// through to the original.
+    ///
+    /// # Safety
+    /// No call to the hooked function may be running a detour of this hook,
+    /// nor start one while this runs: remove the hook, then make sure every
+    /// call that entered it has returned.
+    pub unsafe fn free_detour_quiescent(mut self) {
+        let current = self
+            .cell
+            .current
+            .swap(std::ptr::null_mut(), Ordering::AcqRel);
+        for detour in self
+            .retired
+            .drain(..)
+            .chain((!current.is_null()).then_some(current))
+        {
+            unsafe { free_detour(detour) };
         }
     }
+}
+
+/// Free a detour and its data.
+///
+/// # Safety
+/// Nothing may be running it, or reach it again.
+unsafe fn free_detour(detour: *mut Detour) {
+    let detour = unsafe { Box::from_raw(detour) };
+    unsafe { (detour.free)(detour.data) };
 }
 
 impl<'a> Deref for SavedRegisterHook<'a> {
@@ -187,31 +280,25 @@ impl<'a> DerefMut for SavedRegisterHook<'a> {
     }
 }
 
-/// Converts into a bare [`Hook`], **leaking** any owned closure so the hook
-/// keeps working without the wrapper (the dispatch can then no longer be
-/// swapped). A raw-`fn` hook owns no closure, so nothing leaks.
+/// Converts into a bare [`Hook`], **leaking** its detours so the hook keeps
+/// working without the wrapper (the detour can then no longer be swapped).
 impl<'a> From<SavedRegisterHook<'a>> for Hook<'a> {
     fn from(hook: SavedRegisterHook<'a>) -> Hook<'a> {
-        // The `Drop` frees the closure, so move the inner hook out without
-        // running it; the closure (if any) is deliberately leaked.
-        let hook = std::mem::ManuallyDrop::new(hook);
+        // Skip the `Drop`, which would make calls pass through; the detours
+        // (and the retired list) are deliberately leaked.
+        let mut hook = std::mem::ManuallyDrop::new(hook);
+        std::mem::take(&mut hook.retired);
         unsafe { std::ptr::read(&hook.hook) }
     }
 }
 
 impl Drop for SavedRegisterHook<'_> {
     fn drop(&mut self) {
-        // Dropping doesn't remove the hook (as with a raw `Hook`). While it is
-        // applied, calls still reach the context, so the closure can't be
-        // freed: a call may be running it, or about to. Point the context at
-        // nothing instead, so later calls pass straight through to the
-        // original, and leak the closure. Remove the hook first to free it.
-        if self.detour.is_some() && self.hook.is_applied() {
-            // If the context can't be rewritten, the closure is still in use.
-            let _ = unsafe { self.write_context([0, 0]) };
-            self.detour = None;
-            return;
-        }
-        self.free_detour();
+        // Dropping doesn't remove the hook (as with a raw `Hook`). Point the
+        // cell at nothing, so later calls pass straight through, and leak
+        // the detours: a call may still be running one.
+        self.cell
+            .current
+            .store(std::ptr::null_mut(), Ordering::Release);
     }
 }

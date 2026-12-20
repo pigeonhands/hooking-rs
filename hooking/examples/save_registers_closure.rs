@@ -50,7 +50,7 @@ mod example {
         println!("closure #2 (a * b):       add(2, 3) = {}", call());
         assert_eq!(call(), 6);
 
-        // Swap to a raw passthrough dispatch (frees the closure, no allocation now).
+        // Swap to a raw passthrough dispatch (the closure is kept until the hook is dropped).
         unsafe { hook.set_dispatch(passthrough).unwrap() };
         println!("raw passthrough:          add(2, 3) = {}", call());
         assert_eq!(call(), 5);

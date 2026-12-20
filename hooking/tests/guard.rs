@@ -82,7 +82,7 @@ fn guards_any_hook_kind() {
 
 #[cfg(target_arch = "x86_64")]
 #[test]
-fn a_guarded_closure_hook_is_removed_and_frees_its_closure() {
+fn a_guarded_closure_hook_is_removed_and_keeps_its_closure() {
     use hooking::{ArgClass, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
     let _serial = serial();
     let captured = std::sync::Arc::new(());
@@ -99,9 +99,12 @@ fn a_guarded_closure_hook_is_removed_and_frees_its_closure() {
     }
     .unwrap();
     assert_eq!(call(1), 7);
-    drop(guard);
+    let hook = unsafe { guard.remove() }.unwrap();
     assert_eq!(call(1), 1);
-    // Removed before it was dropped, so the closure was freed, not leaked.
+    // A call may still be running a removed hook's closure, so it is kept
+    // until the caller says none is.
+    assert_eq!(std::sync::Arc::strong_count(&captured), 2);
+    unsafe { hook.free_detour_quiescent() };
     assert_eq!(std::sync::Arc::strong_count(&captured), 1);
 }
 

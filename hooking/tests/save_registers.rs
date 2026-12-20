@@ -380,9 +380,10 @@ fn dropping_an_applied_closure_hook_passes_through() {
     assert_eq!(std::sync::Arc::strong_count(&captured), 2);
 }
 
-/// Once removed, dropping frees the closure.
+/// Dropping keeps the closure even once the hook is removed (a call may
+/// still be running it); free_detour_quiescent frees it.
 #[test]
-fn dropping_a_removed_closure_hook_frees_it() {
+fn freeing_a_removed_closure_hook_frees_it() {
     let _serial = serial();
     let captured = std::sync::Arc::new(());
     let held = captured.clone();
@@ -395,7 +396,7 @@ fn dropping_a_removed_closure_hook_frees_it() {
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     unsafe { hook.remove_hook().unwrap() };
-    drop(hook);
+    unsafe { hook.free_detour_quiescent() };
     assert_eq!(std::sync::Arc::strong_count(&captured), 1);
     let call = std::hint::black_box(dropped_after_removal as extern "C" fn(u64) -> u64);
     assert_eq!(call(1), 3);
@@ -458,4 +459,71 @@ fn variadic_vector_count_reaches_the_original() {
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_with_al(returns_al, 0), 8);
     unsafe { hook.remove_hook().unwrap() };
+}
+
+#[inline(never)]
+extern "C" fn panics_in_detour(a: u64) -> u64 {
+    std::hint::black_box(a) + 3
+}
+
+/// A panic in a closure detour passes the call through to the original
+/// instead of aborting the process.
+#[test]
+fn a_panicking_closure_detour_passes_through() {
+    let _serial = serial();
+    let mut hook = unsafe {
+        hooking::HookBuilder::at(panics_in_detour as *mut u8)
+            .save_registers_fn(|_| panic!("detour failed"))
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    let call = std::hint::black_box(panics_in_detour as extern "C" fn(u64) -> u64);
+    assert_eq!(call(1), 4);
+    unsafe { hook.remove_hook().unwrap() };
+}
+
+#[inline(never)]
+extern "C" fn swapped_while_called(a: u64) -> u64 {
+    std::hint::black_box(a)
+}
+
+/// Detours swapped and the hook dropped while other threads call the hooked
+/// function: each call sees a whole detour (old, new, or none).
+#[test]
+fn detours_swap_while_the_function_is_called() {
+    use std::sync::atomic::AtomicBool;
+    let _serial = serial();
+    let mut hook = unsafe {
+        hooking::HookBuilder::at(swapped_while_called as *mut u8)
+            .save_registers_fn(|_| DispatchResult::OverrideInt(1_000))
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let callers: Vec<_> = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let call = std::hint::black_box(swapped_while_called as extern "C" fn(u64) -> u64);
+                while !stop.load(Ordering::Relaxed) {
+                    let got = call(5);
+                    assert!(matches!(got, 5 | 1_000 | 2_000), "got {got}");
+                }
+            })
+        })
+        .collect();
+    for round in 0..200u64 {
+        let value = if round % 2 == 0 { 2_000 } else { 1_000 };
+        unsafe {
+            hook.set_detour(move |_| DispatchResult::OverrideInt(value))
+                .unwrap()
+        };
+    }
+    drop(hook); // still applied: calls now pass through
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    stop.store(true, Ordering::Relaxed);
+    for caller in callers {
+        caller.join().unwrap();
+    }
+    assert_eq!(swapped_while_called(5), 5);
 }

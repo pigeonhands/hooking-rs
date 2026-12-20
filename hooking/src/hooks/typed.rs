@@ -487,8 +487,7 @@ impl SavedRegisterHook<'_> {
     /// [`HookBuilder::typed_detour`] installs. Takes effect on the next call.
     ///
     /// # Safety
-    /// The closure's types must match the hooked function's signature, and the
-    /// function must not be called concurrently during the swap.
+    /// The closure's types must match the hooked function's signature.
     pub unsafe fn set_typed_detour<M, D: TypedDetour<M>>(&mut self, detour: D) -> Result<()> {
         let signature = register_signature::<M, D>()?;
         unsafe { self.set_call_detour(signature, move |call| detour.invoke(call)) }

@@ -45,7 +45,6 @@ impl<T: HookKind> Guard for T {
 #[cfg(target_arch = "x86_64")]
 impl Guard for super::SavedRegisterHook<'_> {
     unsafe fn guard(self) -> Result<HookGuard<Self>> {
-        // Removing before the drop also frees the hook's owned closure.
         unsafe { HookGuard::apply_with(self, |hook| hook.apply_hook(), |hook| hook.remove_hook()) }
     }
 }
