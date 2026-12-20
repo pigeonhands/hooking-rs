@@ -243,15 +243,27 @@ impl HookReturn for () {
 /// A whole argument list for [`Call::call_original`](crate::Call::call_original): a tuple of [`HookArg`]s,
 /// from `()` up to 8 elements. A one-argument list is written `(value,)`.
 pub trait HookArgs {
+    /// The arguments in an array, one per tuple element.
+    type Array: AsRef<[ArgValue]>;
+
     /// The arguments, in order.
-    fn into_args(self) -> Vec<ArgValue>;
+    fn into_args(self) -> Self::Array;
+}
+
+/// 1, for counting a macro repetition.
+macro_rules! one {
+    ($arg:ident) => {
+        1
+    };
 }
 
 macro_rules! hook_args {
     ($($arg:ident $index:tt),*) => {
         impl<$($arg: HookArg),*> HookArgs for ($($arg,)*) {
-            fn into_args(self) -> Vec<ArgValue> {
-                vec![$(self.$index.into_arg()),*]
+            type Array = [ArgValue; 0 $(+ one!($arg))*];
+
+            fn into_args(self) -> Self::Array {
+                [$(self.$index.into_arg()),*]
             }
         }
     };

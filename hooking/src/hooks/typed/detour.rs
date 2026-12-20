@@ -250,7 +250,7 @@ impl Call<'_> {
         &self,
         args: impl HookArgs,
     ) -> std::result::Result<R, ArgError> {
-        self.call_original_raw(&args.into_args())
+        self.call_original_raw(args.into_args().as_ref())
             .map(R::from_return)
     }
 
