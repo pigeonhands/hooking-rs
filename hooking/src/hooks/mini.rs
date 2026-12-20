@@ -13,8 +13,8 @@ use std::ptr::NonNull;
 
 use super::HookWriter;
 use super::PlacedCode;
-use super::builder::HookBuilder;
-use super::writer::decodable_code;
+use super::build::builder::HookBuilder;
+use super::build::writer::decodable_code;
 use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::Patch;

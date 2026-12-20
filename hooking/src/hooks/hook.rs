@@ -19,7 +19,7 @@ use crate::patch::PatchWriter;
 
 #[cfg(target_arch = "x86_64")]
 use super::SavedRegsDispatch;
-use super::builder::HookBuilder;
+use super::build::builder::HookBuilder;
 use crate::patch::Patch;
 
 /// A function hook: patches a target so calls run a detour, with the original
@@ -122,10 +122,10 @@ impl<'a> Hook<'a> {
     /// [`apply_hook`](Self::apply_hook) to patch the target.
     ///
     /// This is the seam most callers don't need:
-    /// [`HookWriter`](super::writer::HookWriter) and [`HookBuilder`] call it for
+    /// [`HookWriter`](super::build::writer::HookWriter) and [`HookBuilder`] call it for
     /// you. Reach for it directly only when you obtained [`HookData`] yourself
     /// — e.g. from
-    /// [`HookWriter::write_hook_table`](super::writer::HookWriter::write_hook_table),
+    /// [`HookWriter::write_hook_table`](super::build::writer::HookWriter::write_hook_table),
     /// which writes the hook into the arena without patching — and want a
     /// [`Hook`] to manage applying it.
     ///
@@ -214,7 +214,7 @@ impl<'a> Hook<'a> {
 /// The parts of a built hook: the code written into a
 /// [`CodeArena`](crate::arena::CodeArena) (borrowed from it for `'a`) plus the
 /// patch to apply. Returned by
-/// [`HookWriter::write_hook_table`](super::writer::HookWriter::write_hook_table);
+/// [`HookWriter::write_hook_table`](super::build::writer::HookWriter::write_hook_table);
 /// pair it with a patcher through [`Hook::new`] to get an applyable [`Hook`].
 #[derive(Debug)]
 pub struct HookData<'a> {

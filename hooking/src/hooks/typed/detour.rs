@@ -3,11 +3,11 @@
 use core::ffi::CStr;
 
 use crate::error::Result;
-use crate::hooks::builder::HookBuilder;
-use crate::hooks::call::{ArgError, Call, Outcome, registers_only};
+use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::hook::Hook;
 use crate::hooks::save_registers::SavedRegisterHook;
-use crate::hooks::signature::Signature;
+use crate::hooks::save_registers::call::{ArgError, Call, Outcome, registers_only};
+use crate::hooks::save_registers::signature::Signature;
 
 use super::convert::{HookArg, HookArgs, HookReturn};
 

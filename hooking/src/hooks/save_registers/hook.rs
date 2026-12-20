@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::error::Result;
 use crate::hooks::HookWriter;
-use crate::hooks::call::{Call, Outcome, call_detour, registers_only};
 use crate::hooks::hook::Hook;
-use crate::hooks::signature::Signature;
+use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
+use crate::hooks::save_registers::signature::Signature;
 
 use super::{DispatchResult, SaveRegsEntry, SavedRegs, SavedRegsDispatch, raw_entry};
 

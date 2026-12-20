@@ -18,7 +18,7 @@
 //! assert_eq!(sig.slots(), [ArgSlot::Int(0), ArgSlot::Sse(1), ArgSlot::Int(2)]);
 //! ```
 
-use super::save_registers::{INT_ARG_REGS, SSE_ARG_REGS};
+use super::{INT_ARG_REGS, SSE_ARG_REGS};
 
 /// How one argument is passed.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]

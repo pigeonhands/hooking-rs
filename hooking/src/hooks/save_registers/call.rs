@@ -24,11 +24,11 @@
 
 use std::cell::Cell;
 
-use super::save_registers::Dispatch;
-use super::save_registers::{
+use super::Dispatch;
+use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
+use super::{
     CallResult, DispatchResult, INT_ARG_REGS, SSE_ARG_REGS, SavedRegs, call_with_saved_regs,
 };
-use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 
 /// One argument's value, in its [`ArgClass`].
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -379,7 +379,7 @@ impl<'a> Call<'a> {
 /// Refuse a signature with an argument on the stack: a detour only has the
 /// saved registers, so it could neither read that argument nor pass it to
 /// the original.
-pub(super) fn registers_only(signature: &Signature) -> crate::error::Result<()> {
+pub(in crate::hooks) fn registers_only(signature: &Signature) -> crate::error::Result<()> {
     match signature
         .slots()
         .iter()
@@ -393,7 +393,7 @@ pub(super) fn registers_only(signature: &Signature) -> crate::error::Result<()> 
 }
 
 /// Wraps a [`Call`] detour as the [`Dispatch`] closure the hook runs.
-pub(super) fn call_detour<F>(
+pub(in crate::hooks) fn call_detour<F>(
     signature: Signature,
     detour: F,
 ) -> impl Fn(Dispatch) -> DispatchResult + Send + Sync + 'static

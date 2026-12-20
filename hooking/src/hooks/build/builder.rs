@@ -1,6 +1,6 @@
 //! The ergonomic hook API: [`HookBuilder`] for configuring a hook fluently, and
 //! the high-level closure-based save-registers hooks ([`SavedRegisterHook`]),
-//! layered over the raw [`SavedRegsDispatch`](super::SavedRegsDispatch) ABI.
+//! layered over the raw [`SavedRegsDispatch`](crate::hooks::SavedRegsDispatch) ABI.
 //!
 //! ```no_run
 //! use hooking::HookBuilder;
@@ -17,19 +17,19 @@ use std::ptr::NonNull;
 
 use crate::error::{HookingError, Result};
 
-use super::hook::Hook;
-use super::original::OriginalSlot;
-use super::writer::HookWriter;
+use crate::hooks::build::writer::HookWriter;
+use crate::hooks::hook::Hook;
+use crate::hooks::original::OriginalSlot;
 use stubbing::module::{Module, Pattern};
 
 #[cfg(target_arch = "x86_64")]
-use super::call::{Call, Outcome, call_detour, registers_only};
+use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
 #[cfg(target_arch = "x86_64")]
-use super::save_registers::{
+use crate::hooks::save_registers::signature::Signature;
+#[cfg(target_arch = "x86_64")]
+use crate::hooks::save_registers::{
     Detour, Dispatch, DispatchResult, SavedRegisterHook, SavedRegsDispatch,
 };
-#[cfg(target_arch = "x86_64")]
-use super::signature::Signature;
 
 /// What a [`HookBuilder`] places a hook on: a resolved address, a symbol to
 /// resolve (optionally within a named module), the first match of a byte
@@ -56,9 +56,9 @@ impl Target<'_> {
         match *self {
             Target::Address(addr) => NonNull::new(addr as *mut c_void)
                 .ok_or(HookingError::InvalidTarget(addr as *const _)),
-            Target::Symbol { module, symbol } => super::find_symbol(module, symbol),
+            Target::Symbol { module, symbol } => crate::hooks::find_symbol(module, symbol),
             Target::Pattern { module, pattern } => {
-                let name = super::module_name(module)?;
+                let name = crate::hooks::module_name(module)?;
                 let parsed: Pattern = pattern.parse()?;
                 let found = Module::find(name)?.info()?.find_pattern(&parsed)?;
                 let found = found.ok_or_else(|| HookingError::PatternNotFound {
@@ -69,7 +69,7 @@ impl Target<'_> {
                     .ok_or(HookingError::InvalidTarget(found as *const c_void))
             }
             Target::Offset { module, offset } => {
-                let name = super::module_name(module)?;
+                let name = crate::hooks::module_name(module)?;
                 let info = Module::find(name)?.info()?;
                 let outside = || HookingError::OffsetOutsideModule {
                     module: name.into(),
@@ -229,13 +229,13 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         Ok(hook)
     }
 
-    /// Install a [`MiniHook`](super::MiniHook): a trampoline-less detour that
+    /// Install a [`MiniHook`](crate::hooks::MiniHook): a trampoline-less detour that
     /// jumps straight to `destination`, leaving r10/r11 untouched.
     ///
     /// # Safety
     /// The target must be a function at least as long as the patch, and
     /// `destination` must match its signature and calling convention.
-    pub unsafe fn mini(self, destination: *mut u8) -> Result<super::MiniHook<'w>> {
+    pub unsafe fn mini(self, destination: *mut u8) -> Result<crate::hooks::MiniHook<'w>> {
         let target = unsafe { self.target.resolve()? };
         let destination = NonNull::new(destination as *mut c_void)
             .ok_or(HookingError::InvalidDestination(destination as *const _))?;
@@ -298,7 +298,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// .unwrap();
     /// ```
     ///
-    /// Fails with [`ArgError::OnStack`](super::ArgError::OnStack) if an
+    /// Fails with [`ArgError::OnStack`](crate::hooks::ArgError::OnStack) if an
     /// argument is passed on the stack, as a detour only has the saved
     /// registers.
     ///

@@ -5,16 +5,16 @@ use core::ffi::CStr;
 
 use crate::error::Result;
 
-use super::hook::Hook;
-use super::kind::HookKind;
-use super::mini::MiniHook;
-use super::original::OriginalSlot;
+use crate::hooks::hook::Hook;
+use crate::hooks::kind::HookKind;
+use crate::hooks::mini::MiniHook;
+use crate::hooks::original::OriginalSlot;
 #[cfg(target_arch = "x86_64")]
-use super::save_registers::SavedRegisterHook;
+use crate::hooks::save_registers::SavedRegisterHook;
 #[cfg(target_arch = "x86_64")]
-use super::save_registers::SavedRegsDispatch;
+use crate::hooks::save_registers::SavedRegsDispatch;
 #[cfg(target_arch = "x86_64")]
-use super::typed::TypedDetour;
+use crate::hooks::typed::TypedDetour;
 
 /// Hooks the function at `target` with `destination`, a function of the same
 /// signature, and applies the hook, so calls to `target` run `destination` as

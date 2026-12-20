@@ -10,49 +10,42 @@
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
-mod builder;
-mod detour;
+mod build;
 mod guard;
 mod hook;
 mod kind;
 mod mini;
 mod original;
-mod placed_code;
 mod slot;
 mod transaction;
-mod writer;
 
 #[cfg(target_arch = "x86_64")]
-mod call;
-#[cfg(target_arch = "x86_64")]
 mod save_registers;
-#[cfg(target_arch = "x86_64")]
-mod signature;
 #[cfg(target_arch = "x86_64")]
 mod typed;
 
 #[cfg(target_arch = "x86_64")]
-pub use self::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
+pub use self::build::free_fns::{detour, detour_by_name, save_registers, save_registers_by_name};
+pub use self::build::free_fns::{detour_raw, detour_raw_by_name, mini_detour, mini_detour_by_name};
 #[cfg(target_arch = "x86_64")]
-pub use self::detour::{detour, detour_by_name, save_registers, save_registers_by_name};
-pub use self::detour::{detour_raw, detour_raw_by_name, mini_detour, mini_detour_by_name};
+pub use self::save_registers::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
+#[cfg(target_arch = "x86_64")]
+pub use self::save_registers::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::*;
 #[cfg(target_arch = "x86_64")]
-pub use self::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
-#[cfg(target_arch = "x86_64")]
 pub use self::typed::{ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, WithCall};
 
-pub use self::builder::HookBuilder;
+pub use self::build::builder::HookBuilder;
+pub use self::build::placed_code::PlacedCode;
+pub use self::build::writer::HookWriter;
 pub use self::guard::{Guard, HookGuard};
 pub use self::hook::{Hook, HookData};
 pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
 pub use self::original::{Original, OriginalSlot};
-pub use self::placed_code::PlacedCode;
 pub use self::slot::SlotHook;
 pub use self::transaction::{apply_all, remove_all};
-pub use self::writer::HookWriter;
 
 /// The address of `symbol`, in the module `module` names or in any loaded
 /// module.

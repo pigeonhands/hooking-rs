@@ -1,8 +1,8 @@
 //! The Rust types a typed detour can take and return: [`HookArg`],
 //! [`HookReturn`] and [`HookArgs`].
 
-use crate::hooks::call::{ArgValue, ReturnValue};
-use crate::hooks::signature::{ArgClass, ReturnClass};
+use crate::hooks::save_registers::call::{ArgValue, ReturnValue};
+use crate::hooks::save_registers::signature::{ArgClass, ReturnClass};
 
 /// A type a hooked function's argument can be read as.
 ///

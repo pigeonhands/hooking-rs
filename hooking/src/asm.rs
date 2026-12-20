@@ -1,7 +1,9 @@
-//! hooking's own code: the trampoline that passes a hook its original
-//! function. Relocation and the patch jump are stubbing's patch helpers. No
-//! instruction set is named here: the helpers that emit code work for
-//! whichever one their `Asm` assembles, and the rest are the host's.
+//! The code hooking generates: the jump patched over a target, the
+//! trampoline that passes a hook its original function, and the relocated
+//! start of the original. Relocation and the patch jump are stubbing's
+//! arch-generic patch helpers; the trampoline is written with its portable
+//! assembler, so nothing here names one instruction set. Internal: hooks are
+//! made through [`Hook`](crate::Hook) / [`HookBuilder`](crate::HookBuilder).
 
 use std::ptr::NonNull;
 
@@ -9,7 +11,8 @@ use stubbing::asm::{Asm, Ext, Reg, Width};
 use stubbing::patch::{self, PatchArch, RelocateOptions};
 use stubbing::stub::{Ptr, Slot};
 
-use super::*;
+/// Result alias for the code generators, which fail with stubbing's errors.
+pub(crate) type Result<T> = std::result::Result<T, stubbing::Error>;
 
 /// The most bytes a hook's jump overwrites at the start of a target: the
 /// longest jump [`patch`] writes.

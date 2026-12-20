@@ -27,7 +27,9 @@ mod win64;
 #[cfg(windows)]
 use self::win64 as abi;
 
+pub(in crate::hooks) mod call;
 mod hook;
+pub(in crate::hooks) mod signature;
 
 use self::abi::call_original_trampoline;
 pub(in crate::hooks) use self::abi::save_registers_trampoline;

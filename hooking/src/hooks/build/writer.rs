@@ -12,10 +12,10 @@ use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
 use stubbing::stub::{Ptr, Stub};
 
-use super::PlacedCode;
-use super::hook::{Hook, HookData};
+use crate::hooks::PlacedCode;
+use crate::hooks::hook::{Hook, HookData};
 #[cfg(target_arch = "x86_64")]
-use super::save_registers::save_registers_trampoline;
+use crate::hooks::save_registers::save_registers_trampoline;
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
