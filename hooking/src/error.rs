@@ -67,6 +67,14 @@ pub enum HookingError {
         offset: usize,
     },
 
+    /// [`apply_all`](crate::apply_all) found another thread stopped inside
+    /// the bytes a hook overwrites every time it tried.
+    #[error("a thread kept running the code a hook overwrites ({attempts} attempts)")]
+    ThreadInPatchedCode {
+        /// How many times the threads were stopped and checked.
+        attempts: u32,
+    },
+
     /// An operation that needs an applied hook was run on one that isn't
     /// currently hooked.
     #[error("Tried to enable hook that is not hooked.")]

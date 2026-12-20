@@ -47,6 +47,10 @@ pub trait HookKind {
     /// called while the hook is applied.
     fn original_function(&self) -> NonNull<c_void>;
 
+    /// How many bytes at [`target`](Self::target) applying the hook
+    /// overwrites.
+    fn patch_len(&self) -> usize;
+
     /// Whether the hook is currently applied.
     fn is_applied(&self) -> bool;
 
@@ -86,6 +90,10 @@ impl HookKind for Hook<'_> {
         Hook::original_function(self)
     }
 
+    fn patch_len(&self) -> usize {
+        self.data.patch_data.len()
+    }
+
     fn is_applied(&self) -> bool {
         Hook::is_applied(self)
     }
@@ -114,6 +122,10 @@ impl HookKind for MiniHook<'_> {
 
     fn original_function(&self) -> NonNull<c_void> {
         MiniHook::original_function(self)
+    }
+
+    fn patch_len(&self) -> usize {
+        self.data.patch_data.len()
     }
 
     fn is_applied(&self) -> bool {
@@ -160,6 +172,10 @@ impl HookKind for super::SavedRegisterHook<'_> {
 
     fn original_function(&self) -> NonNull<c_void> {
         Hook::original_function(self)
+    }
+
+    fn patch_len(&self) -> usize {
+        self.data.patch_data.len()
     }
 
     fn is_applied(&self) -> bool {

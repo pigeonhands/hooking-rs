@@ -18,6 +18,7 @@ mod kind;
 mod mini;
 mod original;
 mod placed_code;
+mod transaction;
 mod writer;
 
 #[cfg(target_arch = "x86_64")]
@@ -48,6 +49,7 @@ pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
 pub use self::original::{Original, OriginalSlot};
 pub use self::placed_code::PlacedCode;
+pub use self::transaction::{apply_all, remove_all};
 pub use self::writer::HookWriter;
 
 /// The address of `symbol`, in the module `module` names or in any loaded

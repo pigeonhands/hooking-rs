@@ -33,6 +33,7 @@ The APIs below go from the most convenient to the lowest level. Each free functi
 - **Save-registers hooks** (x86_64): hook a function *without knowing its signature*: the trampoline saves the argument registers and calls your dispatch, which reads/rewrites them and returns a `DispatchResult`. The detour is a raw function (`hooking::save_registers`, `save_registers_by_name`, `Hook::create_save_registers`) or a Rust closure (`HookBuilder::save_registers_fn`), and each hook carries its own dispatch (no global state).
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
+- **Transactions**: `hooking::apply_all` / `remove_all` apply or remove several hooks with the other threads stopped, rolling back on failure.
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
 ## Quick start
@@ -257,8 +258,9 @@ unsafe { hook.apply_hook()? };
 
 ### Work with any kind of hook
 
-`Hook` and `MiniHook` both implement `HookKind`, which has their constructors and their
-operations (`apply_hook`, `remove_hook`, `original_function`, `is_applied`, `target`).
+`Hook`, `MiniHook` and (on x86_64) `SavedRegisterHook` implement `HookKind`, which has their
+constructors and their operations (`apply_hook`, `remove_hook`, `original_function`,
+`is_applied`, `target`, `patch_len`).
 
 ```rust
 fn create<H: HookKind>(target: GreetFn, detour: GreetFn) -> H {
@@ -272,6 +274,16 @@ let mut hooks: Vec<Box<dyn HookKind>> = vec![
 for hook in &mut hooks {
     unsafe { hook.apply_hook()? };
 }
+```
+
+`hooking::apply_all` applies several hooks as one step: the process's other threads are stopped
+while the patches are written, so none sees some hooks applied and others not, and if one
+fails the rest are removed again. `remove_all` removes them the same way.
+
+```rust
+unsafe { hooking::apply_all(&mut [&mut first, &mut second])? };
+// ...
+unsafe { hooking::remove_all(&mut [&mut first, &mut second])? };
 ```
 
 ## How it works
