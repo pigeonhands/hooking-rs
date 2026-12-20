@@ -24,13 +24,10 @@ pub type Result<T> = std::result::Result<T, HookingError>;
 /// Anything that can go wrong while building, applying, or removing a hook.
 #[derive(Debug, Error)]
 pub enum HookingError {
-    /// A memory operation (allocation, protection, or aliasing) failed.
-    #[error("Memory error")]
+    /// A memory operation (allocation, protection, aliasing, or finding a
+    /// module or symbol) failed.
+    #[error(transparent)]
     MemoryError(#[from] crate::mem::MemoryError),
-
-    /// Assembling a trampoline or relocating overwritten instructions failed.
-    #[error("Assembly error")]
-    AssemblyError(#[from] crate::asm::AssemblyError),
 
     /// The destination function given for the named hook was null.
     #[error("Provided destination for hook \"{0}\" was null")]
@@ -55,10 +52,11 @@ pub enum HookingError {
     #[error("unsupported hook signature: {0}")]
     Signature(crate::hooks::ArgError),
 
-    /// Placing or assembling code with [`stubbing`] failed in a way that is
-    /// neither a memory nor an assembly error.
+    /// Assembling a trampoline, relocating the instructions a patch
+    /// overwrites, or placing code with [`stubbing`] failed (a memory
+    /// failure is a [`MemoryError`](Self::MemoryError) instead).
     #[error(transparent)]
-    Stub(stubbing::Error),
+    Stubbing(stubbing::Error),
 }
 
 // SAFETY: the pointers in `InvalidTarget` and `InvalidDestination` are only
@@ -70,12 +68,7 @@ impl From<stubbing::Error> for HookingError {
     fn from(err: stubbing::Error) -> Self {
         match err {
             stubbing::Error::Memory(err) => Self::MemoryError(err),
-            err @ (stubbing::Error::X86(_)
-            | stubbing::Error::RelocateDecode
-            | stubbing::Error::RelocateUnsupported { .. }
-            | stubbing::Error::RegisterUnavailable { .. }
-            | stubbing::Error::Unsupported { .. }) => Self::AssemblyError(err.into()),
-            err => Self::Stub(err),
+            err => Self::Stubbing(err),
         }
     }
 }
@@ -103,7 +96,7 @@ mod tests {
         let cause = stubbing::Error::UndefinedPart(3);
         let message = cause.to_string();
         let err = HookingError::from(cause);
-        assert!(matches!(err, HookingError::Stub(_)));
+        assert!(matches!(err, HookingError::Stubbing(_)));
         assert_eq!(err.to_string(), message);
     }
 }

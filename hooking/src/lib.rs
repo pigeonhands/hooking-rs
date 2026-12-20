@@ -201,7 +201,7 @@ compile_error!(
      patch writers it hooks with exist only there)"
 );
 
-pub mod asm;
+mod asm;
 pub mod error;
 pub mod hooks;
 #[cfg(feature = "reflect")]

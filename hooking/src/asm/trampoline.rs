@@ -13,12 +13,12 @@ use super::*;
 
 /// The most bytes a hook's jump overwrites at the start of a target: the
 /// longest jump [`patch`] writes.
-pub const MAX_PATCH_LEN: usize = patch::max_jump_len();
+pub(crate) const MAX_PATCH_LEN: usize = patch::max_jump_len();
 
 /// The jump written over the start of the hooked function. It is kept as
 /// short as possible, as every byte of it overwrites the target.
-pub fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
-    Ok(patch::jump(ip as u64, trampoline as u64)?)
+pub(crate) fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
+    patch::jump(ip as u64, trampoline as u64)
 }
 
 /// Emit a jump to `destination_fn` that first passes it the original
@@ -31,7 +31,7 @@ pub fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
 /// stack, and a hook's prologue is free to use any register to copy them
 /// before its body runs), nothing would reliably reach the hook, so
 /// `original_fn_slot` isn't read.
-pub fn trampoline<A: PatchArch>(
+pub(crate) fn trampoline<A: PatchArch>(
     a: &mut Asm<A>,
     original_fn_slot: Slot<Ptr>,
     destination_fn: usize,
@@ -57,7 +57,7 @@ pub fn trampoline<A: PatchArch>(
 /// # Safety
 /// The targets of calls in the copied instructions must be readable, as on
 /// x86 they are checked for `__x86.get_pc_thunk.*`.
-pub unsafe fn relocate<A: PatchArch>(
+pub(crate) unsafe fn relocate<A: PatchArch>(
     a: &mut Asm<A>,
     code: &[u8],
     from: usize,
@@ -65,14 +65,7 @@ pub unsafe fn relocate<A: PatchArch>(
     min_len: usize,
 ) -> Result<usize> {
     let options = unsafe { RelocateOptions::host() };
-    Ok(patch::relocate(
-        a,
-        code,
-        from as u64,
-        to as u64,
-        min_len,
-        &options,
-    )?)
+    patch::relocate(a, code, from as u64, to as u64, min_len, &options)
 }
 
 /// The code at the start of `target` that relocation may decode: the
@@ -82,7 +75,7 @@ pub unsafe fn relocate<A: PatchArch>(
 /// # Safety
 /// The pages covering the first [`MAX_PATCH_LEN`] bytes of `target` must be
 /// readable.
-pub unsafe fn decodable_code<'a>(target: NonNull<u8>) -> &'a [u8] {
+pub(crate) unsafe fn decodable_code<'a>(target: NonNull<u8>) -> &'a [u8] {
     unsafe { patch::code_window(target, MAX_PATCH_LEN) }
 }
 
