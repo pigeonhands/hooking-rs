@@ -24,7 +24,7 @@ mod example {
             param_s, original_puts
         );
 
-        original_puts(c"Yes, im hooked!".as_ptr())
+        unsafe { original_puts(c"Yes, im hooked!".as_ptr()) }
     }
 
     pub fn main() {

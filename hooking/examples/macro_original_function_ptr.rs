@@ -25,7 +25,7 @@ mod example {
         let original: hooked_atoi::FunctionSignature =
             unsafe { std::mem::transmute(original.as_ptr()) };
 
-        let parsed = original(s);
+        let parsed = unsafe { original(s) };
         println!(
             "  atoi({:?}) parsed {parsed}, returning {}",
             unsafe { CStr::from_ptr(s) },

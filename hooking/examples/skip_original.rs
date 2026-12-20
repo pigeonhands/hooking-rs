@@ -23,7 +23,7 @@ mod example {
         }
 
         let original = unsafe { hooked_getenv::original_function().expect("the hook was created") };
-        original(name)
+        unsafe { original(name) }
     }
 
     fn show(when: &str) {

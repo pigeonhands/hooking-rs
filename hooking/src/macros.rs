@@ -101,6 +101,52 @@ pub unsafe fn get_hook<H>(static_hook: &'static StaticHook<H>) -> Result<StaticH
     static_hook.hook()
 }
 
+/// The macros refuse functions a hook can't stand in for.
+///
+/// No ABI (a Rust function):
+/// ```compile_fail
+/// #[hooking::hook(method = "puts")]
+/// fn hooked(s: *const u8) -> i32 { 0 }
+/// fn main() {}
+/// ```
+///
+/// Generic:
+/// ```compile_fail
+/// #[hooking::hook(method = "puts")]
+/// extern "C" fn hooked<T>(s: *const T) -> i32 { 0 }
+/// fn main() {}
+/// ```
+///
+/// Variadic:
+/// ```compile_fail
+/// #[hooking::hook(method = "printf")]
+/// unsafe extern "C" fn hooked(format: *const u8, args: ...) -> i32 { 0 }
+/// fn main() {}
+/// ```
+///
+/// `get_hook` is unsafe, as applying or removing the hook is:
+/// ```compile_fail
+/// #[hooking::hook(method = "puts")]
+/// extern "C" fn hooked(s: *const u8) -> i32 { 0 }
+/// fn main() {
+///     let _ = hooked::get_hook();
+/// }
+/// ```
+///
+/// An `unsafe` hook function's pointer type is `unsafe` too:
+/// ```
+/// #[hooking::hook(method = "puts")]
+/// unsafe extern "C" fn hooked(s: *const std::ffi::c_char) -> i32 { 0 }
+/// fn main() {
+///     let _: Option<unsafe extern "C" fn(*const std::ffi::c_char) -> i32> =
+///         unsafe { hooked::original_function() };
+///     // The same function, with no `unsafe`: allowed.
+///     let _guard = unsafe { hooked::get_hook() };
+/// }
+/// ```
+#[cfg(doctest)]
+pub struct SignatureChecks;
+
 #[cfg(test)]
 mod tests {
     use super::*;

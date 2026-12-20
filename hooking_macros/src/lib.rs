@@ -47,34 +47,48 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
     };
 
     let func = parse_macro_input!(item as ItemFn);
+    if let Err(error) = check_signature(&func.sig) {
+        return error.to_compile_error().into();
+    }
     let vis = &func.vis;
 
     let func_name = &func.sig.ident;
     let ctor_name = quote::format_ident!("__hook_register_{}", func_name);
 
-    let target_method = Literal::c_string(&CString::new(args.method).unwrap());
-    let target_lib = if let Some(lib) = args.lib {
-        let lib = Literal::c_string(&CString::new(lib).unwrap());
-        quote! { Some(#lib) }
-    } else {
-        quote! { None }
+    let c_string = |name: String| match CString::new(name) {
+        Ok(name) => Ok(Literal::c_string(&name)),
+        Err(_) => Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "a module or symbol name can't contain a NUL byte",
+        )),
+    };
+    let target_method = match c_string(args.method) {
+        Ok(method) => method,
+        Err(error) => return error.to_compile_error().into(),
+    };
+    let target_lib = match args.lib.map(c_string).transpose() {
+        Ok(Some(lib)) => quote! { Some(#lib) },
+        Ok(None) => quote! { None },
+        Err(error) => return error.to_compile_error().into(),
     };
 
+    // check_signature refused receivers.
     let inputs: Vec<_> = func
         .sig
         .inputs
         .iter()
-        .map(|arg| match arg {
-            syn::FnArg::Typed(pat_type) => &*pat_type.ty,
-            syn::FnArg::Receiver(_) => panic!("hook function cannot have self"),
+        .filter_map(|arg| match arg {
+            syn::FnArg::Typed(pat_type) => Some(&*pat_type.ty),
+            syn::FnArg::Receiver(_) => None,
         })
         .collect();
 
     let output = &func.sig.output;
     let abi = &func.sig.abi;
+    let unsafety = &func.sig.unsafety;
 
     let fn_ptr_type = quote! {
-        #abi fn(#(#inputs),*) #output
+        #unsafety #abi fn(#(#inputs),*) #output
     };
 
     let hook_type = match kind {
@@ -116,7 +130,12 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
                 unsafe { __macro_support::disable_hook(&__HOOK) }
             }
 
-            pub fn get_hook() -> Result<__macro_support::StaticHookGuard<#hook_type>> {
+            /// The hook itself, locked.
+            ///
+            /// # Safety
+            /// Applying or removing it through the guard must meet the
+            /// requirements of `apply_hook` and `remove_hook`.
+            pub unsafe fn get_hook() -> Result<__macro_support::StaticHookGuard<#hook_type>> {
                 unsafe { __macro_support::get_hook(&__HOOK) }
             }
 
@@ -133,4 +152,50 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
     };
 
     macro_out.into()
+}
+
+/// Refuse a function the hook can't stand in for: the target is a native
+/// function, so the detour needs an explicit non-Rust ABI and a signature a
+/// function pointer can name.
+fn check_signature(sig: &syn::Signature) -> syn::Result<()> {
+    let abi_name = sig.abi.as_ref().map(|abi| {
+        abi.name
+            .as_ref()
+            .map_or("C".to_owned(), |name| name.value())
+    });
+    match abi_name.as_deref() {
+        None | Some("Rust") => {
+            return Err(syn::Error::new_spanned(
+                sig.fn_token,
+                "a hook function needs the target's ABI, such as `extern \"C\"` or \
+                 `extern \"system\"`",
+            ));
+        }
+        Some(_) => {}
+    }
+    if !sig.generics.params.is_empty() || sig.generics.where_clause.is_some() {
+        return Err(syn::Error::new_spanned(
+            &sig.generics,
+            "a hook function can't be generic: it stands in for one native function",
+        ));
+    }
+    if let Some(variadic) = &sig.variadic {
+        return Err(syn::Error::new_spanned(
+            variadic,
+            "a hook function can't be variadic",
+        ));
+    }
+    if let Some(syn::FnArg::Receiver(receiver)) = sig.inputs.first() {
+        return Err(syn::Error::new_spanned(
+            receiver,
+            "a hook function can't take `self`",
+        ));
+    }
+    if sig.asyncness.is_some() {
+        return Err(syn::Error::new_spanned(
+            sig.asyncness,
+            "a hook function can't be async",
+        ));
+    }
+    Ok(())
 }
