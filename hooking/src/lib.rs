@@ -38,6 +38,9 @@
 //! - **Transactions** — [`apply_all`] / [`remove_all`] apply or remove
 //!   several hooks with the process's other threads stopped, rolling back
 //!   on failure.
+//! - **Pointer-slot hooks** — [`SlotHook`] swaps a function pointer (an
+//!   import's GOT / IAT entry, a vtable entry, or any other slot) with one
+//!   atomic store, instead of patching the function.
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
 //!   ([`at`](HookBuilder::at), [`by_name`](HookBuilder::by_name),
 //!   [`symbol`](HookBuilder::symbol), [`pattern`](HookBuilder::pattern) for a
@@ -243,8 +246,8 @@ cfg_select! {
 pub use error::{HookingError, Result};
 pub use hooks::{
     Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook, MiniHookData,
-    Original, OriginalSlot, PlacedCode, apply_all, detour_raw, detour_raw_by_name, mini_detour,
-    mini_detour_by_name, remove_all,
+    Original, OriginalSlot, PlacedCode, SlotHook, apply_all, detour_raw, detour_raw_by_name,
+    mini_detour, mini_detour_by_name, remove_all,
 };
 
 #[cfg(target_arch = "x86_64")]

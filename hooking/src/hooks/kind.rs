@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
-use super::{Hook, MiniHook};
+use super::{Hook, MiniHook, SlotHook};
 use crate::error::Result;
 
 /// Operations shared by every kind of hook, so code can work with any of
@@ -203,4 +203,49 @@ unsafe fn dispatch_at(destination: *mut u8) -> Result<super::SavedRegsDispatch> 
         ));
     }
     Ok(unsafe { std::mem::transmute::<*mut u8, super::SavedRegsDispatch>(destination) })
+}
+
+/// A pointer-slot hook as a [`HookKind`]: `create`'s `target` is the slot's
+/// address, and `by_name` hooks the main program's import of `symbol` from
+/// `module`. It overwrites no code, so its [`patch_len`](HookKind::patch_len)
+/// is 0.
+impl HookKind for SlotHook {
+    /// # Safety
+    /// As for [`SlotHook::create`], with `target` the slot's address.
+    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
+        let slot = NonNull::new(target.cast::<*const c_void>()).ok_or(
+            crate::error::HookingError::InvalidTarget(target.cast_const().cast()),
+        )?;
+        unsafe { SlotHook::create(slot, destination) }
+    }
+
+    /// # Safety
+    /// As for [`SlotHook::import`] into the main program.
+    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+        unsafe { SlotHook::import(None, module, symbol, destination) }
+    }
+
+    fn target(&self) -> NonNull<c_void> {
+        self.slot().cast()
+    }
+
+    fn original_function(&self) -> NonNull<c_void> {
+        SlotHook::original_function(self)
+    }
+
+    fn patch_len(&self) -> usize {
+        0
+    }
+
+    fn is_applied(&self) -> bool {
+        SlotHook::is_applied(self)
+    }
+
+    unsafe fn apply_hook(&mut self) -> Result<()> {
+        unsafe { SlotHook::apply_hook(self) }
+    }
+
+    unsafe fn remove_hook(&mut self) -> Result<()> {
+        unsafe { SlotHook::remove_hook(self) }
+    }
 }

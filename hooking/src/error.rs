@@ -75,6 +75,18 @@ pub enum HookingError {
         attempts: u32,
     },
 
+    /// A [`SlotHook`](crate::SlotHook)'s slot no longer held the pointer it
+    /// expected (something else wrote it), so it was left alone.
+    #[error("slot {slot:#x} holds {found:#x}, not {expected:#x}")]
+    SlotChanged {
+        /// The slot's address.
+        slot: usize,
+        /// The pointer the hook expected.
+        expected: usize,
+        /// The pointer the slot held.
+        found: usize,
+    },
+
     /// An operation that needs an applied hook was run on one that isn't
     /// currently hooked.
     #[error("Tried to enable hook that is not hooked.")]

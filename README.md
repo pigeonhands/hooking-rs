@@ -34,6 +34,7 @@ The APIs below go from the most convenient to the lowest level. Each free functi
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
 - **Transactions**: `hooking::apply_all` / `remove_all` apply or remove several hooks with the other threads stopped, rolling back on failure.
+- **Pointer-slot hooks**: `SlotHook` swaps a function pointer instead of patching code: a module's import (`SlotHook::import(None, Some(c"libc"), c"getpid", fake as *mut u8)`, its GOT or IAT entry), a vtable entry (`SlotHook::vtable(object, index, detour)`), or any slot (`SlotHook::create`). The swap is one atomic store, and it refuses to overwrite a slot something else changed.
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
 ## Quick start

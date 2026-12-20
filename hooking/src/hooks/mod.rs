@@ -18,6 +18,7 @@ mod kind;
 mod mini;
 mod original;
 mod placed_code;
+mod slot;
 mod transaction;
 mod writer;
 
@@ -49,6 +50,7 @@ pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
 pub use self::original::{Original, OriginalSlot};
 pub use self::placed_code::PlacedCode;
+pub use self::slot::SlotHook;
 pub use self::transaction::{apply_all, remove_all};
 pub use self::writer::HookWriter;
 
