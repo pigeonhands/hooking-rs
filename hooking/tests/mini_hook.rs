@@ -122,7 +122,7 @@ fn far_destinations_go_through_a_thunk() {
 }
 
 /// `#[mini_hook]` replaces libc's `getpid`, which `std::process::id` calls.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "macros"))]
 mod mini_hook_macro {
     use hooking::mini_hook;
 

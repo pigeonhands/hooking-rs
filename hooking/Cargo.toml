@@ -9,7 +9,9 @@ repository = "https://github.com/pigeonhands/hooking-rs"
 
 [features]
 default = ["macros"]
-macros = [ "hooking_macros" ]
+# The #[hook] / #[mini_hook] attribute macros, which install their hooks
+# at start-up through `ctor`.
+macros = ["dep:hooking_macros", "dep:ctor"]
 # Derive `facet::Facet` on the public hook types (e.g. `DispatchResult`) so a
 # reflection-based consumer (such as a scripting runtime) can register them;
 # start from `hooking::reflect::roots()`. Also reflects stubbing's types.
@@ -20,10 +22,26 @@ facet = { version = "0.50.0-rc.7", optional = true }
 stubbing = { version = "0.1.1", path = "../../stubbing" }
 thiserror = "2.0.18"
 hooking_macros = { version = "0.7", path = "../hooking_macros/", optional = true}
-ctor = "1.0.7"
+ctor = { version = "1.0.7", optional = true }
 
 [dev-dependencies]
 stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.182"
+
+[[example]]
+name = "macro_original_function_ptr"
+required-features = ["macros"]
+
+[[example]]
+name = "macros"
+required-features = ["macros"]
+
+[[example]]
+name = "mini_hook_macro"
+required-features = ["macros"]
+
+[[example]]
+name = "skip_original"
+required-features = ["macros"]
