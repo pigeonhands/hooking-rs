@@ -5,13 +5,13 @@
 
 use core::ffi::CStr;
 
-use crate::error::{HookingError, Result};
+use crate::error::Result;
 
 use super::builder::HookBuilder;
-use super::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
+use super::call::{ArgError, ArgValue, Call, Outcome, ReturnValue, registers_only};
 use super::hook::Hook;
 use super::save_registers::SavedRegisterHook;
-use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
+use super::signature::{ArgClass, ReturnClass, Signature};
 
 /// A type a hooked function's argument can be read as.
 ///
@@ -398,14 +398,8 @@ hook_args!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7);
 /// registers are all a detour can read).
 fn register_signature<M, D: TypedDetour<M>>() -> Result<Signature> {
     let signature = D::signature();
-    match signature
-        .slots()
-        .iter()
-        .position(|slot| matches!(slot, ArgSlot::Stack))
-    {
-        Some(index) => Err(HookingError::Signature(ArgError::OnStack { index })),
-        None => Ok(signature),
-    }
+    registers_only(&signature)?;
+    Ok(signature)
 }
 
 impl<'w> HookBuilder<'_, 'w> {

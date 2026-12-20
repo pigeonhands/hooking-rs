@@ -20,7 +20,7 @@ use super::hook::Hook;
 use super::writer::HookWriter;
 
 #[cfg(target_arch = "x86_64")]
-use super::call::{Call, Outcome, call_detour};
+use super::call::{Call, Outcome, call_detour, registers_only};
 #[cfg(target_arch = "x86_64")]
 use super::save_registers::{
     Detour, Dispatch, DispatchResult, SavedRegisterHook, SavedRegsDispatch,
@@ -188,6 +188,10 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// .unwrap();
     /// ```
     ///
+    /// Fails with [`ArgError::OnStack`](super::ArgError::OnStack) if an
+    /// argument is passed on the stack, as a detour only has the saved
+    /// registers.
+    ///
     /// # Safety
     /// The target must point to the start of a function, and `signature` must
     /// describe it.
@@ -200,6 +204,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     where
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
     {
+        registers_only(&signature)?;
         unsafe { self.save_registers_fn(call_detour(signature, detour)) }
     }
 }

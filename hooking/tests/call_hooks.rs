@@ -285,3 +285,21 @@ fn int_pairs_by_value_or_reference_are_passed_to_call_original_raw() {
     unsafe { hook.remove_hook().unwrap() };
     assert_eq!(*SEEN.lock().unwrap(), Some(ArgValue::IntPair([1, 2])));
 }
+
+/// A Call detour has only the saved registers, so a signature with an
+/// argument on the stack is refused before anything is hooked.
+#[test]
+fn signatures_with_stack_arguments_are_refused() {
+    let _serial = serial();
+    // One more integer argument than there are integer registers.
+    let registers = if cfg!(windows) { 4 } else { 6 };
+    let sig = Signature::new(vec![ArgClass::Int; registers + 1], ReturnClass::Int);
+    let result = unsafe {
+        HookBuilder::at(scale as *mut u8).save_registers_call(sig, |_| Outcome::Passthrough)
+    };
+    assert!(matches!(
+        result,
+        Err(hooking::error::HookingError::Signature(ArgError::OnStack { index })) if index == registers
+    ));
+    assert_eq!(call_scale(2, 1.5), 3.0, "nothing was hooked");
+}

@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::error::Result;
 use crate::hooks::HookWriter;
-use crate::hooks::call::{Call, Outcome, call_detour};
+use crate::hooks::call::{Call, Outcome, call_detour, registers_only};
 use crate::hooks::hook::Hook;
 use crate::hooks::signature::Signature;
 
@@ -209,7 +209,8 @@ impl<'a> SavedRegisterHook<'a> {
     /// Replace the detour with a [`Call`] detour reading calls through
     /// `signature`, as [`HookBuilder::save_registers_call`](crate::HookBuilder::save_registers_call)
     /// installs. Takes effect on the next call, as
-    /// [`set_dispatch`](Self::set_dispatch) does.
+    /// [`set_dispatch`](Self::set_dispatch) does. Fails, keeping the current
+    /// detour, if an argument is passed on the stack.
     ///
     /// # Safety
     /// `signature` must describe the hooked function.
@@ -217,6 +218,7 @@ impl<'a> SavedRegisterHook<'a> {
     where
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
     {
+        registers_only(&signature)?;
         unsafe { self.set_detour(call_detour(signature, detour)) }
     }
 

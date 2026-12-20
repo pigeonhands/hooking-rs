@@ -376,6 +376,22 @@ impl<'a> Call<'a> {
     }
 }
 
+/// Refuse a signature with an argument on the stack: a detour only has the
+/// saved registers, so it could neither read that argument nor pass it to
+/// the original.
+pub(super) fn registers_only(signature: &Signature) -> crate::error::Result<()> {
+    match signature
+        .slots()
+        .iter()
+        .position(|slot| matches!(slot, ArgSlot::Stack))
+    {
+        Some(index) => Err(crate::error::HookingError::Signature(ArgError::OnStack {
+            index,
+        })),
+        None => Ok(()),
+    }
+}
+
 /// Wraps a [`Call`] detour as the [`Dispatch`] closure the hook runs.
 pub(super) fn call_detour<F>(
     signature: Signature,
