@@ -29,10 +29,6 @@ pub enum HookingError {
     #[error(transparent)]
     MemoryError(#[from] crate::mem::MemoryError),
 
-    /// The destination function given for the named hook was null.
-    #[error("Provided destination for hook \"{0}\" was null")]
-    NoDestination(String),
-
     /// The address to hook could not be used as a hook target.
     #[error("Provided target for hook {0:?} is invalid")]
     InvalidTarget(*const c_void),

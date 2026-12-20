@@ -192,7 +192,12 @@ fn works_with_hookwriter_and_protect_patcher() {
     let writer = HookWriter::from_static().with_patcher(&patcher);
 
     let target = jit_style_function as *mut u8;
-    let mut hook = unsafe { writer.create_save_registers(target, test_dispatch).unwrap() };
+    let mut hook = unsafe {
+        hooking::HookBuilder::at(target)
+            .with_writer(writer)
+            .save_registers(test_dispatch)
+            .unwrap()
+    };
     unsafe { hook.apply_hook().unwrap() };
 
     assert_eq!(jit_style_function(10, 20), 72);

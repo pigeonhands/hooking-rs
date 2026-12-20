@@ -141,26 +141,6 @@ impl<'a> MiniHook<'a> {
 }
 
 impl<'a> HookWriter<'a> {
-    /// Like [`MiniHook::by_name`], but uses this writer's arena and patcher.
-    ///
-    /// # Safety
-    /// As for [`MiniHook::create`], with `symbol` naming the target.
-    pub unsafe fn create_mini_hook_by_name(
-        &self,
-        module: Option<&CStr>,
-        symbol: &CStr,
-        destination: *mut u8,
-    ) -> Result<MiniHook<'a>> {
-        let destination = NonNull::new(destination as *mut c_void).ok_or_else(|| {
-            HookingError::NoDestination(symbol.to_str().unwrap_or("<invalid-symbol-name>").into())
-        })?;
-
-        unsafe {
-            let symbol_address = super::find_symbol(module, symbol)?;
-            self.create_mini_hook(symbol_address, destination)
-        }
-    }
-
     /// Like [`MiniHook::create`], but uses this writer's arena and patcher.
     ///
     /// # Safety
