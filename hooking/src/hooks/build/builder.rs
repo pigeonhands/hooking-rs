@@ -60,7 +60,7 @@ impl Target<'_> {
             Target::Pattern { module, pattern } => {
                 let name = crate::hooks::module_name(module)?;
                 let parsed: Pattern = pattern.parse()?;
-                let found = Module::find(name)?.info()?.find_pattern(&parsed)?;
+                let found = Module::find(name)?.info()?.find_code_pattern(&parsed)?;
                 let found = found.ok_or_else(|| HookingError::PatternNotFound {
                     module: name.into(),
                     pattern: pattern.into(),
@@ -151,7 +151,8 @@ impl<'t> HookBuilder<'t, 'static> {
 
     /// Hook the function at the first match of a byte `pattern` in the
     /// loaded `module`: hex bytes separated by spaces, with `??` for any
-    /// byte (`"48 8B ?? ?? E8"`). Matched when a terminal installs the hook.
+    /// byte (`"48 8B ?? ?? E8"`), searched in the module's executable pages
+    /// when a terminal installs the hook.
     ///
     /// ```no_run
     /// use hooking::HookBuilder;

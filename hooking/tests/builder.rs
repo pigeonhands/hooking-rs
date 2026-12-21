@@ -67,7 +67,7 @@ fn unique_pattern(module: &ModuleInfo, function: BinaryFn) -> String {
         let text: Vec<String> = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
         let text = text.join(" ");
         let pattern: Pattern = text.parse().unwrap();
-        if module.find_pattern(&pattern).unwrap() == Some(start) {
+        if module.find_code_pattern(&pattern).unwrap() == Some(start) {
             return text;
         }
     }
