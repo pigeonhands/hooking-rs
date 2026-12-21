@@ -54,6 +54,14 @@
 //!   arguments by position, and [`Call::call_original_forwarded_raw`], which
 //!   runs the original at most once — and returns an [`Outcome`]. Typed detours are
 //!   built on this; use it when the signature is only known at runtime.
+//! - **Native hooks** (`native` feature, x86 and x86-64) —
+//!   `HookBuilder::native` takes a [`native::Signature`] and a closure that gets
+//!   each call as a `NativeCall` and returns a [`native::Value`];
+//!   `HookBuilder::native_typed` and `native_detour` take a closure whose
+//!   types are the signature, with the original as a typed function. The
+//!   detour is a [`native`] callback, so anything native can describe can be
+//!   hooked: arguments on the stack, structs by value or returned through a
+//!   hidden pointer, and x86's cdecl, stdcall, fastcall and thiscall.
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
 //!   dispatch that returns a [`DispatchResult`] (pass through, or override the
@@ -193,6 +201,9 @@
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
 //!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
 //!   `reflect` feature, for the types re-exported from it.
+//! - `native` — native hooks (`NativeHook`, `HookBuilder::native`,
+//!   `native_detour`), built on the [`native`] crate, which is re-exported as
+//!   `hooking::native`.
 //!
 //! # Limitations
 //!
@@ -257,6 +268,13 @@ pub use hooks::{
     SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs, detour,
     detour_by_name, save_registers, save_registers_by_name,
 };
+
+#[cfg(feature = "native")]
+pub use hooks::{NativeCall, NativeDetour, NativeHook, native_detour, native_detour_by_name};
+/// The `native` crate a [`NativeHook`]'s signatures and values come from, so
+/// a native hook needs no separate dependency on it.
+#[cfg(feature = "native")]
+pub use native;
 
 /// XORed with the original function's address, in the trampoline's second
 /// scratch register, so [`original_function_ptr`] can tell the pair apart

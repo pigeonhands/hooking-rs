@@ -15,6 +15,8 @@ mod guard;
 mod hook;
 mod kind;
 mod mini;
+#[cfg(feature = "native")]
+mod native_hook;
 mod original;
 mod slot;
 mod transaction;
@@ -43,6 +45,10 @@ pub use self::guard::{Guard, HookGuard};
 pub use self::hook::{Hook, HookData};
 pub use self::kind::HookKind;
 pub use self::mini::{MiniHook, MiniHookData};
+#[cfg(feature = "native")]
+pub use self::native_hook::{
+    NativeCall, NativeDetour, NativeHook, native_detour, native_detour_by_name,
+};
 pub use self::original::{Original, OriginalSlot};
 pub use self::slot::SlotHook;
 pub use self::transaction::{apply_all, remove_all};

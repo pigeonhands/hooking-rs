@@ -183,6 +183,44 @@ two registers on linux, a pointer to a copy on windows); `ReturnClass` is `Void`
 `F32` or `F64`. A consumer that runs its own dispatch can build a `Call` with
 `Call::from_saved_regs`.
 
+### Hook any native signature (`native` feature)
+
+With the `native` feature, the detour is a callback from the
+[native](https://crates.io/crates/native) crate for a `native::Signature`, and the original is
+called through a `native::Function`. That covers what the save-registers hooks can't: arguments
+on the stack, structs by value (or returned through a hidden pointer), exact integer widths, and
+x86's cdecl, stdcall, fastcall and thiscall. `hooking::native` re-exports the crate.
+
+```rust
+use hooking::native::{Signature, Struct, Type, TypedFunction, Value};
+use hooking::{HookBuilder, NativeCall};
+
+// void teleport(Player* this, Vector3 position, float yaw)
+let vector3 = Struct::builder().field(Type::F32).field(Type::F32).field(Type::F32).build();
+let sig = Signature::builder()
+    .args([Type::Pointer, vector3.into(), Type::F32])
+    .ret(Type::Void)
+    .build()?;
+let mut hook = unsafe {
+    HookBuilder::at(teleport as *mut u8).native(sig, |call: &NativeCall| {
+        println!("teleport to {:?}", call.args().value(1));
+        call.call_original() // or call_original_with(&[..]) with new arguments
+    })?
+};
+unsafe { hook.apply_hook()? };
+
+// Or let the closure's types be the signature, with the original typed too:
+let add_one = |original: &TypedFunction<(i32, i32), i32>, a: i32, b: i32| -> i32 {
+    let sum = unsafe { original.call((a, b)) };
+    sum + 1
+};
+let hook = unsafe { hooking::native_detour(add as *mut u8, add_one)? };
+```
+
+A detour that panics, or returns a value of the wrong type, passes the call through. Dropping
+an applied `NativeHook` makes later calls pass through and leaks the detour (a call may be
+running it); `free_detour_quiescent` frees it, and `into_hook` keeps it installed for good.
+
 ### Inspect and rewrite arguments without knowing the signature (x86_64)
 
 Arguments are saved in the platform's argument order: `[rdi, rsi, rdx, rcx, r8, r9]` and
@@ -349,6 +387,7 @@ has runnable examples (`cargo run -p hooking --example <name>`):
 | `original_function_ptr` | x86_64 | `Hook::create` on a local function, reaching the original with no stored state |
 | `macro_original_function_ptr` | linux x86_64 | `#[hook]` reaching the original with `original_function_ptr` instead |
 | `skip_original` | linux | A hook on `getenv` that answers some calls itself instead of calling the original |
+| `native_detour` | all (`native` feature) | `HookBuilder::native` with a struct passed by value, and `native_detour` with a typed original |
 | `save_registers_call` | x86_64 | `save_registers_call`: typed arguments by position, `call_original_forwarded_raw` run once, float and pointer returns |
 | `save_registers_closure` | x86_64 | `save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |

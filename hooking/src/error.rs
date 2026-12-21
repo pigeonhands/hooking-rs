@@ -99,6 +99,13 @@ pub enum HookingError {
     /// failure is a [`MemoryError`](Self::MemoryError) instead).
     #[error(transparent)]
     Stubbing(stubbing::Error),
+
+    /// Building a native hook's callback or original from its signature
+    /// failed.
+    #[cfg(feature = "native")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "native")))]
+    #[error(transparent)]
+    Native(#[from] native::Error),
 }
 
 // SAFETY: the pointers in `InvalidTarget` and `InvalidDestination` are only

@@ -16,6 +16,9 @@ macros = ["dep:hooking_macros", "dep:ctor"]
 # reflection-based consumer (such as a scripting runtime) can register them;
 # start from `hooking::reflect::roots()`. Also reflects stubbing's types.
 reflect = ["dep:facet", "stubbing/reflect"]
+# Native hooks: a detour for any signature the `native` crate describes (stack
+# arguments, structs by value, x86 conventions), via `HookBuilder::native`.
+native = ["dep:native"]
 
 [dependencies]
 facet = { version = "0.50.0-rc.7", optional = true }
@@ -23,12 +26,17 @@ stubbing = { version = "0.1.1", path = "../../stubbing" }
 thiserror = "2.0.18"
 hooking_macros = { version = "0.7", path = "../hooking_macros/", optional = true}
 ctor = { version = "1.0.7", optional = true }
+native = { version = "0.1.1", path = "../../native", optional = true }
 
 [dev-dependencies]
 stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.182"
+
+[[example]]
+name = "native_detour"
+required-features = ["native"]
 
 [[example]]
 name = "macro_original_function_ptr"
