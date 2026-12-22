@@ -40,13 +40,12 @@ use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
 use native::{
-    Callback, CallbackArgs, DataModel, Function, NativeArgs, NativeType, Signature, Type,
-    TypedFunction, Value,
+    Callback, CallbackArgs, Function, NativeArgs, NativeType, Signature, TypedFunction, Value,
 };
 
 use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
-use crate::hooks::hook::Hook;
+use crate::hooks::mini::MiniHook;
 
 /// One call of a function hooked by a native detour: its arguments, and the
 /// original to call.
@@ -71,13 +70,9 @@ impl<'a> NativeCall<'a> {
     /// Run the original with the arguments this call was made with, and
     /// return its result. It runs each time this is called.
     pub fn call_original(&self) -> Value {
-        let ty = self.original.signature().ret();
-        let mut storage = return_storage(ty);
-        let ret = storage.as_mut_ptr().cast::<c_void>();
-        // The storage is as large as the return type, and aligned for any
-        // native scalar.
-        unsafe { self.call_original_into(ret) };
-        unsafe { Value::read(ty, ret) }
+        // The arguments are this call's own, so they fit the signature.
+        unsafe { self.original.call_raw_value(self.args.ptrs()) }
+            .expect("the hooked call's own arguments fit its signature")
     }
 
     /// Run the original with `args` in place of this call's arguments, and
@@ -100,11 +95,6 @@ impl<'a> NativeCall<'a> {
         unsafe { self.original.call_raw(self.args.ptrs(), ret) }
             .expect("the hooked call's own arguments fit its signature");
     }
-}
-
-/// Storage for a value of `ty`, aligned for any native scalar.
-fn return_storage(ty: &Type) -> Vec<u64> {
-    vec![0u64; ty.layout(DataModel::host()).size.div_ceil(8).max(1)]
 }
 
 /// What a native detour calls the original through.
@@ -134,14 +124,16 @@ where
 /// [`detour_native_typed`](HookBuilder::detour_native_typed), or
 /// [`detour_native_typed`].
 ///
-/// It derefs to its [`Hook`] for `apply_hook`, `remove_hook` and the rest.
+/// The hook is a [`MiniHook`]: the target jumps straight to the detour, with
+/// no trampoline between. It derefs to it for `apply_hook`, `remove_hook`
+/// and the rest.
 /// Dropping it changes nothing, as for every hook (see
-/// [`Hook`](Hook#dropping)): an applied hook keeps running its detour.
+/// [`Hook`](crate::Hook#dropping)): an applied hook keeps running its detour.
 /// [`release_quiescent`](Self::release_quiescent) removes the hook and frees
 /// the detour.
 #[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct NativeHook<'a> {
-    hook: Hook<'a>,
+    hook: MiniHook<'a>,
     /// Freed only by `release_quiescent`: a call may be running it.
     callback: ManuallyDrop<Callback>,
 }
@@ -190,7 +182,7 @@ impl<'a> NativeHook<'a> {
         };
         let destination = NonNull::new(callback.as_ptr().cast_mut().cast::<c_void>())
             .expect("a callback has an address");
-        let hook = unsafe { builder.detour_raw(destination) }?;
+        let hook = unsafe { builder.detour_mini(destination) }?;
         let original = unsafe { Function::builder_at(hook.original_function().as_ptr()) }
             .signature(signature)
             .build()?;
@@ -206,9 +198,9 @@ impl<'a> NativeHook<'a> {
         &self.callback
     }
 
-    /// The hook as a plain [`Hook`] running the same detour, which stays
-    /// allocated, also after the `Hook`'s own `release_quiescent`.
-    pub fn into_hook(self) -> Hook<'a> {
+    /// The hook as a plain [`MiniHook`] running the same detour, which stays
+    /// allocated, also after the `MiniHook`'s own `release_quiescent`.
+    pub fn into_hook(self) -> MiniHook<'a> {
         self.hook
     }
 
@@ -225,7 +217,7 @@ impl<'a> NativeHook<'a> {
     /// if it had been [leaked](Self::leak).
     ///
     /// # Safety
-    /// As for [`Hook::release_quiescent`]: no call to the hooked function
+    /// As for [`MiniHook::release_quiescent`]: no call to the hooked function
     /// may be inside the hook (its detour, or the original the detour
     /// called), nor enter it while this runs.
     pub unsafe fn release_quiescent(mut self) -> Result<()> {
@@ -237,14 +229,14 @@ impl<'a> NativeHook<'a> {
 }
 
 impl<'a> Deref for NativeHook<'a> {
-    type Target = Hook<'a>;
-    fn deref(&self) -> &Hook<'a> {
+    type Target = MiniHook<'a>;
+    fn deref(&self) -> &MiniHook<'a> {
         &self.hook
     }
 }
 
 impl<'a> DerefMut for NativeHook<'a> {
-    fn deref_mut(&mut self) -> &mut Hook<'a> {
+    fn deref_mut(&mut self) -> &mut MiniHook<'a> {
         &mut self.hook
     }
 }
@@ -377,14 +369,14 @@ pub trait NativeDetour<Args, R>: Send + Sync + 'static {
 }
 
 macro_rules! native_detours {
-    ($(($($arg:ident $index:tt),*)),* $(,)?) => {$(
+    ($(($($arg:ident),*)),* $(,)?) => {$(
         impl<F, R, $($arg),*> NativeDetour<($($arg,)*), R> for F
         where
             F: Fn(&TypedFunction<($($arg,)*), R>, $($arg),*) -> R + Send + Sync + 'static,
             R: NativeType,
             $($arg: NativeType,)*
         {
-            #[allow(unused_variables)]
+            #[allow(non_snake_case)]
             fn invoke(
                 &self,
                 original: &TypedFunction<($($arg,)*), R>,
@@ -393,10 +385,8 @@ macro_rules! native_detours {
             ) {
                 // The signature was built from these types, so each argument
                 // pointer holds a value of its type.
-                let returned = self(
-                    original,
-                    $(unsafe { args.ptr($index).cast::<$arg>().read_unaligned() }),*
-                );
+                let ($($arg,)*) = unsafe { <($($arg,)*)>::read_from(args.ptrs()) };
+                let returned = self(original, $($arg),*);
                 if size_of::<R>() != 0 {
                     // `ret` is the callback's storage for an `R`.
                     unsafe { ret.cast::<R>().write_unaligned(returned) };
@@ -408,19 +398,19 @@ macro_rules! native_detours {
 
 native_detours! {
     (),
-    (A 0),
-    (A 0, B 1),
-    (A 0, B 1, C 2),
-    (A 0, B 1, C 2, D 3),
-    (A 0, B 1, C 2, D 3, E 4),
-    (A 0, B 1, C 2, D 3, E 4, G 5),
-    (A 0, B 1, C 2, D 3, E 4, G 5, H 6),
-    (A 0, B 1, C 2, D 3, E 4, G 5, H 6, I 7),
+    (A),
+    (A, B),
+    (A, B, C),
+    (A, B, C, D),
+    (A, B, C, D, E),
+    (A, B, C, D, E, G),
+    (A, B, C, D, E, G, H),
+    (A, B, C, D, E, G, H, I),
 }
 
 /// Hooks the function at `target` with a typed native detour and applies the
 /// hook: [`HookBuilder::detour_native_typed`] followed by
-/// [`apply_hook`](Hook::apply_hook).
+/// [`apply_hook`](MiniHook::apply_hook).
 ///
 /// ```no_run
 /// use std::ffi::c_void;
