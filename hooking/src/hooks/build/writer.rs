@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use crate::arena::{CodeArena, DefaultArena};
 use crate::asm;
 use crate::error::{HookingError, Result};
-use crate::patch::{DefaultPatcher, PatchWriter};
+use crate::patch::{DefaultPatcher, PatchWriter, ProtectPatcher};
 use stubbing::arch::HostArch;
 use stubbing::stub::Stub;
 
@@ -17,12 +17,14 @@ use crate::hooks::save_registers::save_registers_trampoline;
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
+static IN_PLACE_PATCHER: ProtectPatcher = ProtectPatcher::new();
 
 /// Where hooks are built and how they are applied: a [`CodeArena`] for their
 /// code and a [`PatchWriter`] for their targets.
 /// [`from_static`](Self::from_static) uses the crate's shared default arena
-/// and patcher; [`new`](Self::new) / [`with_patcher`](Self::with_patcher) pick
-/// your own.
+/// and patcher; [`in_place`](Self::in_place) patches targets without
+/// remapping them; [`new`](Self::new) / [`with_patcher`](Self::with_patcher)
+/// pick your own.
 ///
 /// Hand it to [`HookBuilder::with_writer`](crate::HookBuilder::with_writer)
 /// for every kind of hook and target. The writer's own methods are the
@@ -75,6 +77,40 @@ impl HookWriter<'static> {
     /// A writer over the crate's shared default arena and patcher.
     pub const fn from_static() -> Self {
         Self::new(&DEFAULT_ARENA)
+    }
+
+    /// A writer over the default arena that patches targets in place, with
+    /// a shared [`ProtectPatcher`]: the target's pages are made writable for
+    /// the write and get their protection back after it. No page is swapped
+    /// for a copy or mapped a second time, as the default patcher on Linux
+    /// does.
+    ///
+    /// For targets whose pages should stay the mapping they are: code a JIT
+    /// compiler or a managed runtime owns and maps views of itself, or code
+    /// that must stay file-backed for a debugger or profiler to name.
+    ///
+    /// ```
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
+    /// use hooking::{HookBuilder, HookWriter};
+    /// #[inline(never)]
+    /// extern "C" fn target(a: u64) -> u64 { std::hint::black_box(a) }
+    /// extern "C" fn detour(a: u64) -> u64 { a + 1 }
+    /// let call = std::hint::black_box(target as extern "C" fn(u64) -> u64);
+    ///
+    /// let target = NonNull::new(target as *mut c_void).unwrap();
+    /// let detour = NonNull::new(detour as *mut c_void).unwrap();
+    /// let mut hook = unsafe {
+    ///     HookBuilder::at(target).with_writer(HookWriter::in_place()).detour_raw(detour)
+    /// }
+    /// .unwrap();
+    /// unsafe { hook.apply_hook().unwrap() };
+    /// assert_eq!(call(1), 2);
+    /// unsafe { hook.remove_hook().unwrap() };
+    /// ```
+    pub const fn in_place() -> Self {
+        Self::from_static().with_patcher(&IN_PLACE_PATCHER)
     }
 }
 
