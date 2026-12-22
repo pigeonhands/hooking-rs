@@ -3,7 +3,7 @@ name = "hooking_macros"
 version = "0.7.0"
 edition = "2024"
 license = "MIT"
-description = "hooking libs in rust"
+description = "The #[hook] and #[mini_hook] attribute macros of the hooking crate"
 readme = "../README.md"
 repository = "https://github.com/pigeonhands/hooking-rs"
 
@@ -15,3 +15,6 @@ syn = "2.0.117"
 
 [lib]
 proc-macro = true
+
+[dev-dependencies]
+hooking = { path = "../hooking", features = ["macros"] }

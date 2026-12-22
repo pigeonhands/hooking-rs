@@ -23,7 +23,7 @@
 //!   [`TypedDetour`]. `detour` and `detour_by_name` return the hook already
 //!   applied; `Hook::create_typed` and `Hook::by_name_typed` leave applying it
 //!   to you.
-//! - **Attribute macros** — [`#[hook]`](macro@hook) / [`#[mini_hook]`](macro@mini_hook)
+//! - **Attribute macros** (`macros` feature) — `#[hook]` / `#[mini_hook]`
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
 //! - **Raw detours** — [`detour_raw`] (by address) / [`detour_raw_by_name`]
 //!   (by symbol), or [`Hook::create`] / [`Hook::by_name`], redirect the target
@@ -195,7 +195,8 @@
 //!
 //! # Features
 //!
-//! - `macros` (default) — the `#[hook]` / `#[mini_hook]` attribute macros.
+//! - `macros` — the `#[hook]` / `#[mini_hook]` attribute macros, re-exported
+//!   from `hooking_macros`.
 //! - `reflect` — derive `facet::Facet` on [`DispatchResult`] / [`CallResult`]
 //!   and the signature-aware hook's [`ArgClass`] / [`ReturnClass`] /
 //!   [`ArgValue`] / [`ReturnValue`] / [`Outcome`],
@@ -243,6 +244,7 @@ cfg_select! {
     feature = "macros" => {
         mod macros;
 
+        #[cfg_attr(docsrs, doc(cfg(feature = "macros")))]
         pub use hooking_macros::{hook, mini_hook};
         /// Implementation details the `#[hook]` / `#[mini_hook]` macros expand
         /// to. Not a stable API — do not use directly.

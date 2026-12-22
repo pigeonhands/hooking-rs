@@ -171,6 +171,7 @@ name = "hooking_macros"
 version = "0.7.0"
 dependencies = [
  "darling",
+ "hooking",
  "proc-macro2",
  "quote",
  "syn",

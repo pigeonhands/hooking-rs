@@ -1,6 +1,91 @@
+//! The attribute macros of the [`hooking`](https://docs.rs/hooking) crate:
+//! [`#[hook]`](macro@hook) and [`#[mini_hook]`](macro@mini_hook) turn a
+//! function into the detour of a named, exported function.
+//!
+//! Use them through `hooking` with its `macros` feature, which re-exports
+//! them (the code they generate names `::hooking`):
+//!
+//! ```toml
+//! [dependencies]
+//! hooking = { version = "0.9", features = ["macros"] }
+//! ```
+//!
+//! The annotated function stays as written, and a module of the same name
+//! is generated beside it. The hook is created before `main` runs, and the
+//! module drives it:
+//!
+//! | Item | What it does |
+//! | --- | --- |
+//! | `enable_hook()` | patch the target so calls run the function |
+//! | `disable_hook()` | restore the target |
+//! | `original_function()` | the target's original code, to call from the function (`None` if the hook wasn't created) |
+//! | `init_error()` | why the hook wasn't created, if it wasn't |
+//! | `get_hook()` | the hook itself, locked |
+//! | `FunctionSignature` | the function's type, as a function pointer |
+//!
+//! ```
+//! # #[cfg(target_os = "linux")] mod linux {
+//! use std::ffi::c_long;
+//!
+//! use hooking::hook;
+//!
+//! unsafe extern "C" {
+//!     fn labs(value: c_long) -> c_long;
+//! }
+//!
+//! /// `labs`, but never more than 100.
+//! #[hook(method = "labs")]
+//! unsafe extern "C" fn capped_labs(value: c_long) -> c_long {
+//!     let labs = unsafe { capped_labs::original_function() }.expect("the hook was created");
+//!     unsafe { labs(value) }.min(100)
+//! }
+//!
+//! pub fn main() {
+//!     assert!(capped_labs::init_error().is_none());
+//!     let call = std::hint::black_box(labs as unsafe extern "C" fn(c_long) -> c_long);
+//!     assert_eq!(unsafe { call(-250) }, 250);
+//!
+//!     unsafe { capped_labs::enable_hook().unwrap() };
+//!     assert_eq!(unsafe { call(-250) }, 100);
+//!     assert_eq!(unsafe { call(-7) }, 7);
+//!
+//!     unsafe { capped_labs::disable_hook().unwrap() };
+//!     assert_eq!(unsafe { call(-250) }, 250);
+//! }
+//! # }
+//! # #[cfg(target_os = "linux")] fn main() { linux::main() }
+//! # #[cfg(not(target_os = "linux"))] fn main() {}
+//! ```
+//!
+//! Both macros take the name of the function to hook as `method`, and
+//! optionally the library that exports it as `lib` (otherwise every loaded
+//! module is searched):
+//!
+//! ```no_run
+//! # #[cfg(windows)] mod windows {
+//! use std::ffi::c_void;
+//!
+//! #[hooking::hook(lib = "user32.dll", method = "MessageBoxA")]
+//! unsafe extern "system" fn message_box(
+//!     window: *mut c_void,
+//!     text: *const u8,
+//!     caption: *const u8,
+//!     kind: u32,
+//! ) -> i32 {
+//!     let original = unsafe { message_box::original_function() }.unwrap();
+//!     unsafe { original(window, c"hooked".as_ptr().cast(), caption, kind) }
+//! }
+//! # }
+//! # fn main() {}
+//! ```
+//!
+//! The function needs the target's ABI (`extern "C"`, `extern "system"`, …)
+//! and can't be generic, variadic, `async` or a method. It has to be written
+//! in a module (not inside another function's body), and its parameter and
+//! return types may be any that module can name.
+
 use std::ffi::CString;
 
-// lib.rs of proc macro crate
 use darling::FromMeta;
 use proc_macro::TokenStream;
 use proc_macro2::Literal;
@@ -24,15 +109,59 @@ enum Kind {
 
 /// Hook `method` in `lib` (or any loaded module) with the annotated function,
 /// using a `hooking::Hook`. Generates a module of the same name with
-/// `original_function`, `enable_hook`, `disable_hook` and `get_hook`.
+/// `original_function`, `enable_hook`, `disable_hook`, `init_error` and
+/// `get_hook`; see the [crate documentation](crate).
+///
+/// ```
+/// # #[cfg(target_os = "linux")] mod linux {
+/// use std::ffi::c_long;
+///
+/// #[hooking::hook(method = "labs")]
+/// unsafe extern "C" fn negated_labs(value: c_long) -> c_long {
+///     let labs = unsafe { negated_labs::original_function() }.unwrap();
+///     -unsafe { labs(value) }
+/// }
+///
+/// unsafe extern "C" {
+///     fn labs(value: c_long) -> c_long;
+/// }
+///
+/// pub fn main() {
+///     unsafe { negated_labs::enable_hook().unwrap() };
+///     let call = std::hint::black_box(labs as unsafe extern "C" fn(c_long) -> c_long);
+///     assert_eq!(unsafe { call(5) }, -5);
+///     unsafe { negated_labs::disable_hook().unwrap() };
+/// }
+/// # }
+/// # #[cfg(target_os = "linux")] fn main() { linux::main() }
+/// # #[cfg(not(target_os = "linux"))] fn main() {}
+/// ```
 #[proc_macro_attribute]
 pub fn hook(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(attr, item, Kind::Hook)
 }
 
-/// Like `#[hook]`, but uses a `hooking::MiniHook`: the target jumps straight
-/// to the annotated function, with no trampoline, so `original_function_ptr`
-/// isn't available in it. The generated `original_function` still is.
+/// Like [`#[hook]`](macro@hook), but uses a `hooking::MiniHook`: the target
+/// jumps straight to the annotated function, with no trampoline, so
+/// `hooking::original_function_ptr` isn't available in it. The generated
+/// `original_function` still is.
+///
+/// ```
+/// # #[cfg(target_os = "linux")] mod linux {
+/// #[hooking::mini_hook(method = "getppid")]
+/// unsafe extern "C" fn no_parent() -> i32 {
+///     1
+/// }
+///
+/// pub fn main() {
+///     unsafe { no_parent::enable_hook().unwrap() };
+///     assert_eq!(std::os::unix::process::parent_id(), 1);
+///     unsafe { no_parent::disable_hook().unwrap() };
+/// }
+/// # }
+/// # #[cfg(target_os = "linux")] fn main() { linux::main() }
+/// # #[cfg(not(target_os = "linux"))] fn main() {}
+/// ```
 #[proc_macro_attribute]
 pub fn mini_hook(attr: TokenStream, item: TokenStream) -> TokenStream {
     expand(attr, item, Kind::Mini)
@@ -102,8 +231,8 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
             ///
             /// This will return None if the hook failed to be created.
             pub unsafe fn original_function() -> Option<FunctionSignature> {
-                __macro_support::original_function(&__HOOK).map(|f| {
-                    std::mem::transmute(f.as_ptr())
+                __macro_support::original_function(&__HOOK).map(|f| unsafe {
+                    ::core::mem::transmute::<*mut ::core::ffi::c_void, FunctionSignature>(f.as_ptr())
                 })
             }
     };
@@ -113,6 +242,11 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
 
 
         #vis mod #func_name {
+            // The signature's types are named as they are beside the
+            // function; the two imports below win over anything this
+            // brings in.
+            #[allow(unused_imports)]
+            use super::*;
             use ::hooking::error::Result;
             use ::hooking::__macro_support;
 
@@ -128,6 +262,12 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
 
             pub unsafe fn disable_hook() -> Result<()> {
                 unsafe { __macro_support::disable_hook(&__HOOK) }
+            }
+
+            /// Why the hook couldn't be created when the program started,
+            /// or `None` if it was (or the program hasn't got that far).
+            pub fn init_error() -> Option<&'static ::hooking::error::HookingError> {
+                __macro_support::init_error(&__HOOK)
             }
 
             /// The hook itself, locked.

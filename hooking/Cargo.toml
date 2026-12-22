@@ -8,7 +8,7 @@ readme = "../README.md"
 repository = "https://github.com/pigeonhands/hooking-rs"
 
 [features]
-default = ["macros"]
+default = []
 # The #[hook] / #[mini_hook] attribute macros, which install their hooks
 # at start-up through `ctor`.
 macros = ["dep:hooking_macros", "dep:ctor"]
@@ -19,6 +19,10 @@ reflect = ["dep:facet", "stubbing/reflect"]
 # Native hooks: a detour for any signature the `native` crate describes (stack
 # arguments, structs by value, x86 conventions), via `HookBuilder::native`.
 native = ["dep:native"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 facet = { version = "0.50.0-rc.7", optional = true }

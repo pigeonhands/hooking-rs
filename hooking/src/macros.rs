@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The hook created by a `#[hook]` or `#[mini_hook]`, set once when the
 /// program starts.
-pub struct StaticHook<H = Hook<'static>>(OnceLock<Initialized<H>>);
+pub struct StaticHook<H = Hook<'static>>(OnceLock<Result<Initialized<H>>>);
 
 struct Initialized<H> {
     hook: Mutex<H>,
@@ -29,7 +29,9 @@ impl<H> StaticHook<H> {
     }
 
     fn hook(&'static self) -> Result<StaticHookGuard<H>> {
-        let initialized = self.0.get().ok_or(HookingError::NotHooked)?;
+        let Some(Ok(initialized)) = self.0.get() else {
+            return Err(HookingError::NotHooked);
+        };
         // A panic while the hook was locked leaves it usable: its state is
         // whatever the patcher last wrote.
         Ok(initialized
@@ -50,10 +52,10 @@ pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, H>;
 
 /// Called by `#[hook]` and `#[mini_hook]` when the program starts.
 ///
-/// If the hook can't be created (say the symbol isn't loaded), it is left
-/// unset: [`original_function`] gives `None` and enabling it fails with
-/// [`HookingError::NotHooked`]. This runs before `main`, where panicking
-/// would abort the program.
+/// If the hook can't be created (say the symbol isn't loaded), the error is
+/// kept for [`init_error`]: [`original_function`] gives `None` and enabling
+/// the hook fails with [`HookingError::NotHooked`]. This runs before `main`,
+/// where panicking would abort the program.
 ///
 /// # Safety
 /// As for [`HookKind::by_name`].
@@ -63,13 +65,10 @@ pub unsafe fn init_hook<H: HookKind>(
     symbol: &CStr,
     destination: *mut u8,
 ) {
-    let Ok(hook) = (unsafe { H::by_name(module, symbol, destination) }) else {
-        return;
-    };
-    let initialized = Initialized {
+    let initialized = unsafe { H::by_name(module, symbol, destination) }.map(|hook| Initialized {
         original_function: hook.original_function(),
         hook: Mutex::new(hook),
-    };
+    });
 
     if static_hook.0.set(initialized).is_err() {
         panic!("hook {symbol:?} was initialized twice");
@@ -79,7 +78,13 @@ pub unsafe fn init_hook<H: HookKind>(
 /// The address of the original (unhooked) function, or `None` if the hook has
 /// not been initialized yet. Reads without locking.
 pub fn original_function<H>(static_hook: &StaticHook<H>) -> Option<NonNull<c_void>> {
-    Some(static_hook.0.get()?.original_function)
+    Some(static_hook.0.get()?.as_ref().ok()?.original_function)
+}
+
+/// Why [`init_hook`] couldn't create the hook, or `None` if it did or
+/// hasn't run.
+pub fn init_error<H>(static_hook: &StaticHook<H>) -> Option<&HookingError> {
+    static_hook.0.get()?.as_ref().err()
 }
 
 /// # Safety
@@ -144,6 +149,20 @@ pub unsafe fn get_hook<H>(static_hook: &'static StaticHook<H>) -> Result<StaticH
 ///     let _guard = unsafe { hooked::get_hook() };
 /// }
 /// ```
+///
+/// The signature's types are named as they are where the function is
+/// written, imports included:
+/// ```
+/// use std::ffi::c_char;
+///
+/// struct Stream;
+///
+/// #[hooking::hook(method = "fputs")]
+/// unsafe extern "C" fn hooked(s: *const c_char, stream: *mut Stream) -> i32 { 0 }
+/// fn main() {
+///     let _: Option<hooked::FunctionSignature> = unsafe { hooked::original_function() };
+/// }
+/// ```
 #[cfg(doctest)]
 pub struct SignatureChecks;
 
@@ -166,6 +185,7 @@ mod tests {
     #[test]
     fn a_missing_symbol_leaves_the_hook_unset() {
         static HOOK: StaticHook = StaticHook::new();
+        assert!(init_error(&HOOK).is_none());
         unsafe {
             init_hook(
                 &HOOK,
@@ -175,6 +195,8 @@ mod tests {
             )
         };
         assert!(original_function(&HOOK).is_none());
+        let error = init_error(&HOOK).expect("the failure is kept");
+        assert!(matches!(error, HookingError::MemoryError(_)), "{error:?}");
         assert!(matches!(
             unsafe { enable_hook(&HOOK) },
             Err(HookingError::NotHooked)
