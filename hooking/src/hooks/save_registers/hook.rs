@@ -160,6 +160,15 @@ pub struct SavedRegisterHook<'a> {
     retired: Vec<*mut Detour>,
 }
 
+impl std::fmt::Debug for SavedRegisterHook<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedRegisterHook")
+            .field("hook", &self.hook)
+            .field("retired_detours", &self.retired.len())
+            .finish_non_exhaustive()
+    }
+}
+
 // The detours are `Send + Sync`, so the hook that owns them is too.
 unsafe impl Send for SavedRegisterHook<'_> {}
 unsafe impl Sync for SavedRegisterHook<'_> {}

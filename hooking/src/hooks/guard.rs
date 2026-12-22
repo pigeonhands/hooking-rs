@@ -25,7 +25,7 @@ use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 
 use super::HookKind;
-use crate::error::Result;
+use crate::error::{HookingError, Result};
 
 /// Applies a hook and guards it: the returned [`HookGuard`] removes the hook
 /// when dropped. Implemented for every [`HookKind`].
@@ -123,14 +123,18 @@ impl<H> HookGuard<H> {
 
     /// Removes the hook now, returning it (no longer applied).
     ///
+    /// If removal fails, the hook comes back with the error, still applied
+    /// and no longer guarded, so it can be removed again later or kept.
+    ///
     /// # Safety
-    /// As for the hook's `remove_hook`: the target's patched bytes must not
-    /// have been changed by anything else since the hook was applied.
-    pub unsafe fn remove(self) -> Result<H> {
+    /// As for the hook's `remove_hook`.
+    pub unsafe fn remove(self) -> std::result::Result<H, (HookingError, H)> {
         let remove = self.remove;
         let mut hook = self.unguard();
-        unsafe { remove(&mut hook)? };
-        Ok(hook)
+        match unsafe { remove(&mut hook) } {
+            Ok(()) => Ok(hook),
+            Err(error) => Err((error, hook)),
+        }
     }
 }
 

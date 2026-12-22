@@ -144,3 +144,25 @@ fn a_guarded_hook_is_reachable_mutably() {
     drop(guard);
     assert_eq!(call(1), 1);
 }
+
+/// A removal that fails hands the hook back, still applied, with the error.
+#[test]
+fn a_failed_remove_returns_the_hook() {
+    let _serial = serial();
+    let guard = unsafe { hook().guard() }.unwrap();
+    // A second hook over the first changes the bytes the first wrote.
+    let mut over = hook();
+    unsafe { over.apply_hook().unwrap() };
+
+    let (error, mut under) = unsafe { guard.remove() }.unwrap_err();
+    assert!(matches!(
+        error,
+        hooking::error::HookingError::PatchChanged { .. }
+    ));
+    assert!(under.is_applied());
+
+    unsafe { over.remove_hook().unwrap() };
+    assert_eq!(call(1), 2);
+    unsafe { under.remove_hook().unwrap() };
+    assert_eq!(call(1), 1);
+}
