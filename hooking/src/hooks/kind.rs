@@ -219,7 +219,7 @@ impl HookKind for super::SavedRegisterHook<'_> {
 unsafe fn dispatch_at(destination: *mut u8) -> Result<super::SavedRegsDispatch> {
     if destination.is_null() {
         return Err(crate::error::HookingError::InvalidDestination(
-            destination as *const c_void,
+            destination as usize,
         ));
     }
     Ok(unsafe { std::mem::transmute::<*mut u8, super::SavedRegsDispatch>(destination) })
@@ -233,9 +233,8 @@ impl HookKind for SlotHook {
     /// # Safety
     /// As for [`SlotHook::create`], with `target` the slot's address.
     unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        let slot = NonNull::new(target.cast::<*const c_void>()).ok_or(
-            crate::error::HookingError::InvalidTarget(target.cast_const().cast()),
-        )?;
+        let slot = NonNull::new(target.cast::<*const c_void>())
+            .ok_or(crate::error::HookingError::InvalidTarget(target as usize))?;
         unsafe { SlotHook::create(slot, destination) }
     }
 

@@ -14,8 +14,6 @@
 //! }
 //! ```
 
-use std::ffi::c_void;
-
 use thiserror::Error;
 
 /// Result alias for the crate's fallible operations.
@@ -23,19 +21,32 @@ pub type Result<T> = std::result::Result<T, HookingError>;
 
 /// Anything that can go wrong while building, applying, or removing a hook.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum HookingError {
     /// A memory operation (allocation, protection, aliasing, or finding a
     /// module or symbol) failed.
     #[error(transparent)]
-    MemoryError(#[from] crate::mem::MemoryError),
+    MemoryError(crate::mem::MemoryError),
 
-    /// The address to hook could not be used as a hook target.
-    #[error("Provided target for hook {0:?} is invalid")]
-    InvalidTarget(*const c_void),
+    /// The address to hook (given here) could not be used as a hook target.
+    #[error("Provided target for hook {0:#x} is invalid")]
+    InvalidTarget(usize),
 
-    /// The destination address could not be used as a hook destination.
-    #[error("Provided destination for hook {0:?} is invalid")]
-    InvalidDestination(*const c_void),
+    /// The destination address (given here) could not be used as a hook
+    /// destination.
+    #[error("Provided destination for hook {0:#x} is invalid")]
+    InvalidDestination(usize),
+
+    /// [`Hook::try_new`](crate::Hook::try_new) was given a patch and saved
+    /// original bytes of different lengths: removing the hook must restore
+    /// exactly the bytes applying it overwrote.
+    #[error("a {patch_len}-byte patch can't replace {original_len} saved bytes")]
+    PatchLengthMismatch {
+        /// How long the patch is.
+        patch_len: usize,
+        /// How many original bytes were saved.
+        original_len: usize,
+    },
 
     /// A byte pattern given to
     /// [`HookBuilder::pattern`](crate::HookBuilder::pattern) couldn't be
@@ -142,15 +153,19 @@ pub enum HookingError {
     Native(#[from] native::Error),
 }
 
-// SAFETY: the pointers in `InvalidTarget` and `InvalidDestination` are only
-// addresses to report; they are never dereferenced.
-unsafe impl Send for HookingError {}
-unsafe impl Sync for HookingError {}
+impl From<crate::mem::MemoryError> for HookingError {
+    fn from(err: crate::mem::MemoryError) -> Self {
+        match err {
+            crate::mem::MemoryError::PatchChanged { address } => Self::PatchChanged { address },
+            err => Self::MemoryError(err),
+        }
+    }
+}
 
 impl From<stubbing::Error> for HookingError {
     fn from(err: stubbing::Error) -> Self {
         match err {
-            stubbing::Error::Memory(err) => Self::MemoryError(err),
+            stubbing::Error::Memory(err) => err.into(),
             err => Self::Stubbing(err),
         }
     }
@@ -165,13 +180,20 @@ mod tests {
     #[test]
     fn errors_cross_threads() {
         assert_send_sync::<HookingError>();
-        let error = std::thread::spawn(|| -> Result<()> {
-            Err(HookingError::InvalidTarget(std::ptr::null()))
-        })
-        .join()
-        .unwrap()
-        .unwrap_err();
+        let error = std::thread::spawn(|| -> Result<()> { Err(HookingError::InvalidTarget(0)) })
+            .join()
+            .unwrap()
+            .unwrap_err();
         let _: Box<dyn std::error::Error + Send + Sync> = Box::new(error);
+    }
+
+    #[test]
+    fn a_changed_patch_is_its_own_error() {
+        let changed = crate::mem::MemoryError::PatchChanged { address: 0x1000 };
+        assert!(matches!(
+            HookingError::from(stubbing::Error::Memory(changed)),
+            HookingError::PatchChanged { address: 0x1000 }
+        ));
     }
 
     #[test]

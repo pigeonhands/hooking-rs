@@ -144,15 +144,16 @@ impl<'a> Hook<'a> {
     }
 
     /// Like [`new`](Self::new), but returns
-    /// [`HookingError::InvalidTarget`](crate::error::HookingError::InvalidTarget)
+    /// [`HookingError::PatchLengthMismatch`](crate::error::HookingError::PatchLengthMismatch)
     /// instead of panicking when `patch_data` and `original_instructions`
     /// differ in length (removing the hook must restore exactly the bytes
     /// applying it overwrote).
     pub fn try_new(data: HookData<'a>, patcher: &'a dyn PatchWriter) -> Result<Self> {
         if data.patch_data.len() != data.original_instructions.len() {
-            return Err(crate::error::HookingError::InvalidTarget(
-                data.symbol_address.as_ptr().cast_const(),
-            ));
+            return Err(crate::error::HookingError::PatchLengthMismatch {
+                patch_len: data.patch_data.len(),
+                original_len: data.original_instructions.len(),
+            });
         }
         let patch = Patch::with_original(
             patcher,

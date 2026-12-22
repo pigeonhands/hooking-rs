@@ -54,8 +54,9 @@ impl Target<'_> {
     /// Resolve to the function address to hook.
     unsafe fn resolve(&self) -> Result<NonNull<c_void>> {
         match *self {
-            Target::Address(addr) => NonNull::new(addr as *mut c_void)
-                .ok_or(HookingError::InvalidTarget(addr as *const _)),
+            Target::Address(addr) => {
+                NonNull::new(addr as *mut c_void).ok_or(HookingError::InvalidTarget(addr as usize))
+            }
             Target::Symbol { module, symbol } => crate::hooks::find_symbol(module, symbol),
             Target::Pattern { module, pattern } => {
                 let name = crate::hooks::module_name(module)?;
@@ -65,8 +66,7 @@ impl Target<'_> {
                     module: name.into(),
                     pattern: pattern.into(),
                 })?;
-                NonNull::new(found as *mut c_void)
-                    .ok_or(HookingError::InvalidTarget(found as *const c_void))
+                NonNull::new(found as *mut c_void).ok_or(HookingError::InvalidTarget(found))
             }
             Target::Offset { module, offset } => {
                 let name = crate::hooks::module_name(module)?;
@@ -224,7 +224,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     pub unsafe fn detour_raw(self, destination: *mut u8) -> Result<Hook<'w>> {
         let target = unsafe { self.target.resolve()? };
         let destination = NonNull::new(destination as *mut c_void)
-            .ok_or(HookingError::InvalidDestination(destination as *const _))?;
+            .ok_or(HookingError::InvalidDestination(destination as usize))?;
         let hook = unsafe { self.writer.create_hook(target, destination)? };
         self.record_original(hook.original_function());
         Ok(hook)
@@ -239,7 +239,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     pub unsafe fn mini(self, destination: *mut u8) -> Result<crate::hooks::MiniHook<'w>> {
         let target = unsafe { self.target.resolve()? };
         let destination = NonNull::new(destination as *mut c_void)
-            .ok_or(HookingError::InvalidDestination(destination as *const _))?;
+            .ok_or(HookingError::InvalidDestination(destination as usize))?;
         let hook = unsafe { self.writer.create_mini_hook(target, destination)? };
         self.record_original(hook.original_function());
         Ok(hook)

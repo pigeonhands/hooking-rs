@@ -125,7 +125,10 @@ fn mismatched_hook_data_is_refused() {
     let patcher = hooking::patch::ProtectPatcher::new();
     assert!(matches!(
         hooking::Hook::try_new(data, &patcher),
-        Err(hooking::error::HookingError::InvalidTarget(_))
+        Err(hooking::error::HookingError::PatchLengthMismatch {
+            patch_len,
+            original_len,
+        }) if original_len == patch_len + 1
     ));
 }
 

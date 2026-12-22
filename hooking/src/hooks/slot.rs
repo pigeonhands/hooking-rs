@@ -60,14 +60,13 @@ impl SlotHook {
     /// calling convention.
     pub unsafe fn create(slot: NonNull<*const c_void>, destination: *mut u8) -> Result<Self> {
         if !slot.as_ptr().is_aligned() {
-            return Err(HookingError::InvalidTarget(slot.as_ptr().cast()));
+            return Err(HookingError::InvalidTarget(slot.as_ptr() as usize));
         }
-        let destination = NonNull::new(destination.cast::<c_void>()).ok_or(
-            HookingError::InvalidDestination(destination.cast_const().cast()),
-        )?;
+        let destination = NonNull::new(destination.cast::<c_void>())
+            .ok_or(HookingError::InvalidDestination(destination as usize))?;
         let current = unsafe { slot.as_ptr().read() };
         let original = NonNull::new(current.cast_mut())
-            .ok_or(HookingError::InvalidTarget(slot.as_ptr().cast()))?;
+            .ok_or(HookingError::InvalidTarget(slot.as_ptr() as usize))?;
         Ok(Self {
             slot,
             original,
@@ -116,11 +115,11 @@ impl SlotHook {
         destination: *mut u8,
     ) -> Result<Self> {
         let object = NonNull::new(object.cast_mut())
-            .ok_or(HookingError::InvalidTarget(object))?
+            .ok_or(HookingError::InvalidTarget(object as usize))?
             .cast::<*mut *const c_void>();
         let table = unsafe { object.as_ptr().read() };
         let slot = NonNull::new(unsafe { table.add(index) })
-            .ok_or(HookingError::InvalidTarget(table.cast_const().cast()))?;
+            .ok_or(HookingError::InvalidTarget(table as usize))?;
         unsafe { Self::create(slot, destination) }
     }
 
