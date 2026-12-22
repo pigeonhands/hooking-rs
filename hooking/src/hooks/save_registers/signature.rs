@@ -31,6 +31,7 @@ use super::convention::RegisterConvention;
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ArgClass {
     /// An integer (any width up to 64 bits, or a bool) in an integer register.
     Int,
@@ -51,6 +52,7 @@ pub enum ArgClass {
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ReturnClass {
     /// Nothing.
     Void,
@@ -66,6 +68,7 @@ pub enum ReturnClass {
 
 /// The saved register one argument arrives in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum ArgSlot {
     /// Integer argument register `n` (an [`ArgClass::Int`] or [`ArgClass::Ptr`]).
     Int(u8),
@@ -85,7 +88,7 @@ pub enum ArgSlot {
 ///
 /// A method returning a large struct through a hidden pointer takes that
 /// pointer as its first argument: list it as an [`ArgClass::Ptr`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Signature {
     convention: RegisterConvention,
     args: Vec<ArgClass>,

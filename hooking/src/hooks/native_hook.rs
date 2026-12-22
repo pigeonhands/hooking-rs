@@ -54,6 +54,14 @@ pub struct NativeCall<'a> {
     original: &'a Function,
 }
 
+impl std::fmt::Debug for NativeCall<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeCall")
+            .field("signature", self.original.signature())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> NativeCall<'a> {
     /// The arguments the function was called with: read each as a Rust type
     /// with [`get`](CallbackArgs::get), or as a [`Value`] with

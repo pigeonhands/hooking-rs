@@ -14,9 +14,11 @@ use crate::hooks::save_registers::signature::Signature;
 use super::convert::{HookArg, HookArgs, HookReturn};
 
 /// Marks a [`TypedDetour`] that takes only the hooked function's arguments.
+#[derive(Debug, Clone, Copy)]
 pub struct ArgsOnly;
 
 /// Marks a [`TypedDetour`] that takes the [`Call`] before the arguments.
+#[derive(Debug, Clone, Copy)]
 pub struct WithCall;
 
 /// A closure whose parameter and return types are a hooked function's

@@ -18,6 +18,7 @@ use super::{DispatchResult, RegisterConvention, SavedRegs, SavedRegsDispatch};
 use crate::hooks::context::{self, HookWords};
 
 /// The saved argument registers of one hooked call, handed to a closure detour.
+#[derive(Debug)]
 pub struct Dispatch<'a> {
     /// The hook's original function, to call or to tell hooks apart by.
     pub original: NonNull<c_void>,

@@ -39,6 +39,7 @@ use super::{CallResult, DispatchResult, SavedRegs, call_with_saved_regs_as};
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ArgValue {
     /// An [`ArgClass::Int`] register, all 64 bits.
     Int(u64),
@@ -56,6 +57,7 @@ pub enum ArgValue {
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(C, u8)]
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ReturnValue {
     /// No value.
     Void,
@@ -130,6 +132,7 @@ impl Outcome {
 
 /// Why [`Call::set_arg`] couldn't write an argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArgError {
     /// The signature has fewer arguments.
     OutOfRange {
@@ -189,6 +192,7 @@ impl std::error::Error for ArgError {}
 
 /// One call of a hooked function, as a [`Signature`] describes it: read and
 /// rewrite its arguments, and run the original.
+#[derive(Debug)]
 pub struct Call<'a> {
     original: NonNull<c_void>,
     regs: &'a SavedRegs,

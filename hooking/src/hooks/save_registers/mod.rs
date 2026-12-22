@@ -274,6 +274,7 @@ impl DispatchResult {
 /// original from a hook.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CallResult {
     /// The integer return value, from `rax`.
     pub int_val: u64,
