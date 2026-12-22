@@ -6,6 +6,7 @@ use core::ptr::NonNull;
 use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::hook::Hook;
+use crate::hooks::save_registers::RegisterConvention;
 use crate::hooks::save_registers::SavedRegisterHook;
 use crate::hooks::save_registers::call::{ArgError, Call, Outcome, registers_only};
 use crate::hooks::save_registers::signature::Signature;
@@ -54,7 +55,8 @@ pub struct WithCall;
 /// .unwrap();
 /// ```
 ///
-/// The signature is built from the types with [`Signature::new`], and the hook
+/// The signature is built from the types, in the target's convention
+/// ([`HookBuilder::register_convention`], or the host's), and the hook
 /// is a [`HookBuilder::detour_save_registers_call`] hook: everything a [`Call`] does
 /// (typed arguments in the platform's registers, the original run at most
 /// once) applies.
@@ -65,8 +67,9 @@ pub struct WithCall;
             annotate every parameter's type"
 )]
 pub trait TypedDetour<Marker>: Send + Sync + 'static {
-    /// The hooked function's signature, from the closure's types.
-    fn signature() -> Signature;
+    /// The hooked function's signature in `convention`, from the closure's
+    /// types.
+    fn signature(convention: RegisterConvention) -> Signature;
 
     /// Runs the detour on `call`: reads the arguments, calls the closure, and
     /// turns its `Option` into an [`Outcome`].
@@ -97,8 +100,12 @@ macro_rules! typed_detours {
             R: HookReturn,
             $($arg: HookArg,)*
         {
-            fn signature() -> Signature {
-                Signature::new([$(<$arg as HookArg>::CLASS),*], R::CLASS)
+            fn signature(convention: RegisterConvention) -> Signature {
+                Signature::with_convention(
+                    convention,
+                    [$(<$arg as HookArg>::CLASS),*],
+                    R::CLASS,
+                )
             }
 
             #[allow(unused_variables)]
@@ -113,8 +120,12 @@ macro_rules! typed_detours {
             R: HookReturn,
             $($arg: HookArg,)*
         {
-            fn signature() -> Signature {
-                Signature::new([$(<$arg as HookArg>::CLASS),*], R::CLASS)
+            fn signature(convention: RegisterConvention) -> Signature {
+                Signature::with_convention(
+                    convention,
+                    [$(<$arg as HookArg>::CLASS),*],
+                    R::CLASS,
+                )
             }
 
             fn invoke(&self, call: &Call<'_>) -> Outcome {
@@ -136,8 +147,8 @@ typed_detours!(A0 0, A1 1, A2 2, A3 3, A4 4, A5 5, A6 6, A7 7);
 
 /// `D`'s signature, if every argument is passed in a register (the saved
 /// registers are all a detour can read).
-fn register_signature<M, D: TypedDetour<M>>() -> Result<Signature> {
-    let signature = D::signature();
+fn register_signature<M, D: TypedDetour<M>>(convention: RegisterConvention) -> Result<Signature> {
+    let signature = D::signature(convention);
     registers_only(&signature)?;
     Ok(signature)
 }
@@ -167,8 +178,8 @@ impl<'w> HookBuilder<'_, 'w> {
     /// default arena and patcher.
     ///
     /// Fails with [`HookingError::Signature`](crate::error::HookingError::Signature) if an argument would be passed on
-    /// the stack (more than 6 integer or 8 float arguments on Linux, more than
-    /// 4 arguments on Windows).
+    /// the stack (more than 6 integer or 8 float arguments for a System V
+    /// target, more than 4 arguments for a Windows x64 one).
     ///
     /// # Safety
     /// The target must point to the start of a function, and the closure's
@@ -177,7 +188,7 @@ impl<'w> HookBuilder<'_, 'w> {
         self,
         detour: D,
     ) -> Result<SavedRegisterHook<'w>> {
-        let signature = register_signature::<M, D>()?;
+        let signature = register_signature::<M, D>(self.convention())?;
         unsafe { self.detour_save_registers_call(signature, move |call| detour.invoke(call)) }
     }
 }
@@ -232,7 +243,7 @@ impl SavedRegisterHook<'_> {
     /// # Safety
     /// The closure's types must match the hooked function's signature.
     pub unsafe fn set_typed_detour<M, D: TypedDetour<M>>(&mut self, detour: D) -> Result<()> {
-        let signature = register_signature::<M, D>()?;
+        let signature = register_signature::<M, D>(self.convention())?;
         unsafe { self.set_call_detour(signature, move |call| detour.invoke(call)) }
     }
 }

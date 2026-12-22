@@ -1,24 +1,31 @@
 //! A hooked function's argument and return classes, and the saved register
-//! each argument arrives in under the platform's calling convention.
+//! each argument arrives in under its calling convention.
 //!
 //! A save-registers hook sees only raw registers. A [`Signature`] says what
 //! they hold: give it each argument's [`ArgClass`] and the [`ReturnClass`], and
-//! it assigns every argument its [`ArgSlot`] once, by the platform's rule.
+//! it assigns every argument its [`ArgSlot`] once, by the convention's rule.
+//! The rule is `native`'s: the classes are planned as a call of that
+//! convention, and each argument's place in the plan is its slot.
 //!
 //! ```
-//! use hooking::{ArgClass, ArgSlot, ReturnClass, Signature};
+//! use hooking::{ArgClass, ArgSlot, RegisterConvention, ReturnClass, Signature};
 //!
 //! // f(u64 a, double b, void* c) -> double
-//! let sig = Signature::new([ArgClass::Int, ArgClass::F64, ArgClass::Ptr], ReturnClass::F64);
-//! # #[cfg(not(windows))]
+//! let args = [ArgClass::Int, ArgClass::F64, ArgClass::Ptr];
 //! // System V numbers integer and SSE registers separately.
-//! assert_eq!(sig.slots(), [ArgSlot::Int(0), ArgSlot::Sse(0), ArgSlot::Int(1)]);
-//! # #[cfg(windows)]
+//! let sysv = Signature::with_convention(RegisterConvention::SysV64, args, ReturnClass::F64);
+//! assert_eq!(sysv.slots(), [ArgSlot::Int(0), ArgSlot::Sse(0), ArgSlot::Int(1)]);
 //! // Windows x64 gives argument N slot N of whichever set matches.
-//! assert_eq!(sig.slots(), [ArgSlot::Int(0), ArgSlot::Sse(1), ArgSlot::Int(2)]);
+//! let win64 = Signature::with_convention(RegisterConvention::Win64, args, ReturnClass::F64);
+//! assert_eq!(win64.slots(), [ArgSlot::Int(0), ArgSlot::Sse(1), ArgSlot::Int(2)]);
+//! // `Signature::new` uses the convention of this process's own code.
+//! assert_eq!(Signature::new(args, ReturnClass::F64).convention(), RegisterConvention::host());
 //! ```
 
-use super::{INT_ARG_REGS, SSE_ARG_REGS};
+use native::abi::{ArgPlan, CallPlan, Loc, Piece};
+use native::{Struct, Type};
+
+use super::convention::RegisterConvention;
 
 /// How one argument is passed.
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -74,12 +81,13 @@ pub enum ArgSlot {
 }
 
 /// A hooked function's argument classes, each argument's [`ArgSlot`] and its
-/// [`ReturnClass`].
+/// [`ReturnClass`], under one [`RegisterConvention`].
 ///
 /// A method returning a large struct through a hidden pointer takes that
 /// pointer as its first argument: list it as an [`ArgClass::Ptr`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
+    convention: RegisterConvention,
     args: Vec<ArgClass>,
     slots: Vec<ArgSlot>,
     return_class: ReturnClass,
@@ -87,18 +95,47 @@ pub struct Signature {
 
 impl Signature {
     /// A signature with these argument classes and return class, its slots
-    /// assigned by this platform's calling convention.
+    /// assigned by the convention of this process's own code
+    /// ([`RegisterConvention::host`]).
     pub fn new(args: impl IntoIterator<Item = ArgClass>, return_class: ReturnClass) -> Self {
+        Self::with_convention(RegisterConvention::host(), args, return_class)
+    }
+
+    /// A signature of a function that follows `convention`, which need not
+    /// be the host's: [`RegisterConvention::Win64`] for Windows code hooked
+    /// from a Linux process under Wine. A hook made from it
+    /// ([`HookBuilder::detour_save_registers_call`](crate::HookBuilder::detour_save_registers_call))
+    /// saves that convention's registers and calls the original by it.
+    ///
+    /// ```
+    /// use hooking::{ArgClass, ArgSlot, RegisterConvention, ReturnClass, Signature};
+    ///
+    /// // A 16-byte value is two registers on System V, and a pointer to a
+    /// // copy on Windows x64.
+    /// let args = [ArgClass::Ptr, ArgClass::IntPair];
+    /// let sysv = Signature::with_convention(RegisterConvention::SysV64, args, ReturnClass::Void);
+    /// assert_eq!(sysv.slots()[1], ArgSlot::IntPair(1));
+    /// let win64 = Signature::with_convention(RegisterConvention::Win64, args, ReturnClass::Void);
+    /// assert_eq!(win64.slots()[1], ArgSlot::IntPairByRef(1));
+    /// ```
+    pub fn with_convention(
+        convention: RegisterConvention,
+        args: impl IntoIterator<Item = ArgClass>,
+        return_class: ReturnClass,
+    ) -> Self {
         let args: Vec<ArgClass> = args.into_iter().collect();
-        #[cfg(not(windows))]
-        let slots = assign_sysv(&args);
-        #[cfg(windows)]
-        let slots = assign_win64(&args);
+        let slots = assign(convention, &args);
         Self {
+            convention,
             args,
             slots,
             return_class,
         }
+    }
+
+    /// The convention the slots were assigned by.
+    pub fn convention(&self) -> RegisterConvention {
+        self.convention
     }
 
     /// Each argument's class, in order.
@@ -117,62 +154,70 @@ impl Signature {
     }
 }
 
-/// System V: integer and SSE arguments take the next free register of their
-/// own set. A 16-byte pair needs two free integer registers, or it goes on the
-/// stack whole (and later integer arguments still take the remaining ones).
-#[cfg_attr(windows, allow(dead_code))]
-fn assign_sysv(args: &[ArgClass]) -> Vec<ArgSlot> {
-    let (mut int, mut sse) = (0usize, 0usize);
-    args.iter()
-        .map(|class| match class {
-            ArgClass::Int | ArgClass::Ptr if int < INT_ARG_REGS_SYSV => {
-                int += 1;
-                ArgSlot::Int((int - 1) as u8)
-            }
-            ArgClass::F32 | ArgClass::F64 if sse < SSE_ARG_REGS_SYSV => {
-                sse += 1;
-                ArgSlot::Sse((sse - 1) as u8)
-            }
-            ArgClass::IntPair if int + 2 <= INT_ARG_REGS_SYSV => {
-                int += 2;
-                ArgSlot::IntPair((int - 2) as u8)
-            }
-            ArgClass::Int | ArgClass::Ptr | ArgClass::F32 | ArgClass::F64 | ArgClass::IntPair => {
-                ArgSlot::Stack
-            }
-        })
+/// The native type an argument of `class` is passed as.
+fn native_type(class: ArgClass) -> Type {
+    match class {
+        ArgClass::Int => Type::U64,
+        ArgClass::Ptr => Type::Pointer,
+        ArgClass::F32 => Type::F32,
+        ArgClass::F64 => Type::F64,
+        ArgClass::IntPair => Struct::builder()
+            .fields([Type::U64, Type::U64])
+            .build()
+            .into(),
+    }
+}
+
+/// Each argument's slot under `convention`: where `native` plans a call of
+/// that convention to put it.
+fn assign(convention: RegisterConvention, args: &[ArgClass]) -> Vec<ArgSlot> {
+    let (conv, flavor) = convention.native();
+    let signature = native::Signature::builder()
+        .args(args.iter().copied().map(native_type))
+        .conv(conv)
+        .build()
+        .expect("scalars and a 16-byte struct are valid arguments in a 64-bit convention");
+    CallPlan::new(&signature, flavor)
+        .args
+        .iter()
+        .map(slot_of)
         .collect()
 }
 
-/// Windows x64: argument N takes slot N of whichever set matches its class; a
-/// 16-byte value is passed as a pointer to a copy.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn assign_win64(args: &[ArgClass]) -> Vec<ArgSlot> {
-    args.iter()
-        .enumerate()
-        .map(|(position, class)| {
-            if position >= ARG_REGS_WIN64 {
-                return ArgSlot::Stack;
-            }
-            let n = position as u8;
-            match class {
-                ArgClass::Int | ArgClass::Ptr => ArgSlot::Int(n),
-                ArgClass::F32 | ArgClass::F64 => ArgSlot::Sse(n),
-                ArgClass::IntPair => ArgSlot::IntPairByRef(n),
-            }
-        })
-        .collect()
+/// The saved register a planned argument arrives in.
+fn slot_of(plan: &ArgPlan) -> ArgSlot {
+    match plan {
+        ArgPlan::ByRef {
+            loc: Loc::Gpr(n), ..
+        } => ArgSlot::IntPairByRef(*n),
+        ArgPlan::Value(pieces) => match pieces[..] {
+            [
+                Piece {
+                    loc: Loc::Gpr(n), ..
+                },
+            ] => ArgSlot::Int(n),
+            [
+                Piece {
+                    loc: Loc::Sse(n), ..
+                },
+            ] => ArgSlot::Sse(n),
+            [
+                Piece {
+                    loc: Loc::Gpr(low), ..
+                },
+                Piece {
+                    loc: Loc::Gpr(high),
+                    ..
+                },
+            ] if high == low + 1 => ArgSlot::IntPair(low),
+            // On the stack, whole or in part.
+            _ => ArgSlot::Stack,
+        },
+        // By reference with the pointer on the stack, or a kind of plan
+        // `native` adds later: not in a saved register either way.
+        _ => ArgSlot::Stack,
+    }
 }
-
-// Each ABI's register counts, so both rules build (and are tested) on either
-// platform. The platform's own pair must agree with what its trampoline saves.
-const INT_ARG_REGS_SYSV: usize = 6;
-const SSE_ARG_REGS_SYSV: usize = 8;
-const ARG_REGS_WIN64: usize = 4;
-#[cfg(not(windows))]
-const _: () = assert!(INT_ARG_REGS == INT_ARG_REGS_SYSV && SSE_ARG_REGS == SSE_ARG_REGS_SYSV);
-#[cfg(windows)]
-const _: () = assert!(INT_ARG_REGS == ARG_REGS_WIN64 && SSE_ARG_REGS == ARG_REGS_WIN64);
 
 #[cfg(test)]
 mod tests {
@@ -182,7 +227,7 @@ mod tests {
     #[test]
     fn sysv_numbers_each_register_set_separately() {
         assert_eq!(
-            assign_sysv(&[Int, F64, Ptr, F32]),
+            assign(RegisterConvention::SysV64, &[Int, F64, Ptr, F32]),
             [
                 ArgSlot::Int(0),
                 ArgSlot::Sse(0),
@@ -195,23 +240,26 @@ mod tests {
     #[test]
     fn sysv_pair_takes_two_registers_or_the_stack() {
         assert_eq!(
-            assign_sysv(&[Int, IntPair, Int]),
+            assign(RegisterConvention::SysV64, &[Int, IntPair, Int]),
             [ArgSlot::Int(0), ArgSlot::IntPair(1), ArgSlot::Int(3)]
         );
         // Five integers leave one register: the pair goes on the stack whole,
         // and the next integer still takes the free register.
         assert_eq!(
-            assign_sysv(&[Int, Int, Int, Int, Int, IntPair, Int])[5..],
+            assign(
+                RegisterConvention::SysV64,
+                &[Int, Int, Int, Int, Int, IntPair, Int]
+            )[5..],
             [ArgSlot::Stack, ArgSlot::Int(5)]
         );
     }
 
     #[test]
     fn sysv_overflow_goes_on_the_stack() {
-        let ints = assign_sysv(&[Int; 7]);
+        let ints = assign(RegisterConvention::SysV64, &[Int; 7]);
         assert_eq!(ints[5], ArgSlot::Int(5));
         assert_eq!(ints[6], ArgSlot::Stack);
-        let floats = assign_sysv(&[F64; 9]);
+        let floats = assign(RegisterConvention::SysV64, &[F64; 9]);
         assert_eq!(floats[7], ArgSlot::Sse(7));
         assert_eq!(floats[8], ArgSlot::Stack);
     }
@@ -219,7 +267,7 @@ mod tests {
     #[test]
     fn win64_takes_the_slot_of_the_argument_position() {
         assert_eq!(
-            assign_win64(&[Int, F64, Ptr, IntPair, Int]),
+            assign(RegisterConvention::Win64, &[Int, F64, Ptr, IntPair, Int]),
             [
                 ArgSlot::Int(0),
                 ArgSlot::Sse(1),

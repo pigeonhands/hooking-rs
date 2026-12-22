@@ -13,7 +13,7 @@ use stubbing::stub::Stub;
 use crate::hooks::context::{HookWords, original_after_words};
 use crate::hooks::hook::{Hook, HookCode, HookData};
 #[cfg(target_arch = "x86_64")]
-use crate::hooks::save_registers::save_registers_trampoline;
+use crate::hooks::save_registers::{RegisterConvention, save_registers_trampoline};
 
 static DEFAULT_ARENA: DefaultArena = DefaultArena::new();
 static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
@@ -132,15 +132,16 @@ impl<'a> HookWriter<'a> {
     }
 
     /// Places a save-registers hook's code on `target`: a trampoline into
-    /// the register-saving entry, with `words` before the original.
+    /// the entry that saves `convention`'s registers, with `words` before
+    /// the original.
     #[cfg(target_arch = "x86_64")]
     pub(in crate::hooks) unsafe fn install_save_registers(
         &self,
         target: NonNull<c_void>,
         words: HookWords,
+        convention: RegisterConvention,
     ) -> Result<Hook<'a>> {
-        let destination = NonNull::new(save_registers_trampoline as *mut c_void)
-            .expect("function pointer is not null");
+        let destination = save_registers_trampoline(convention);
         let data = unsafe { self.write_hook_table_with_words(target, destination, words)? };
         Ok(Hook::new(data, self.patcher))
     }

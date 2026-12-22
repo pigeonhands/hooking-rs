@@ -10,7 +10,8 @@
 //! [`Call`](crate::Call) detour's types: the [`ArgClass`](crate::ArgClass) and
 //! [`ReturnClass`](crate::ReturnClass) a signature is built from, the
 //! [`ArgValue`](crate::ArgValue)/[`ReturnValue`](crate::ReturnValue) it reads
-//! and writes, and the [`Outcome`](crate::Outcome) it returns. A consumer
+//! and writes, the [`Outcome`](crate::Outcome) it returns, and the
+//! [`RegisterConvention`](crate::RegisterConvention) of the hooked code. A consumer
 //! starts from the shapes in [`roots`].
 //!
 //! The feature also enables `stubbing`'s, so the types hooking re-exports
@@ -27,7 +28,16 @@
 //! # #[cfg(target_arch = "x86_64")]
 //! assert_eq!(
 //!     names,
-//!     ["DispatchResult", "CallResult", "ArgClass", "ReturnClass", "ArgValue", "ReturnValue", "Outcome"]
+//!     [
+//!         "DispatchResult",
+//!         "CallResult",
+//!         "ArgClass",
+//!         "ReturnClass",
+//!         "ArgValue",
+//!         "ReturnValue",
+//!         "Outcome",
+//!         "RegisterConvention",
+//!     ]
 //! );
 //! ```
 
@@ -51,5 +61,7 @@ pub fn roots() -> &'static [&'static Shape] {
         <crate::ReturnValue as facet::Facet>::SHAPE,
         #[cfg(target_arch = "x86_64")]
         <crate::Outcome as facet::Facet>::SHAPE,
+        #[cfg(target_arch = "x86_64")]
+        <crate::RegisterConvention as facet::Facet>::SHAPE,
     ]
 }

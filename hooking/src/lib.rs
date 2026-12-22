@@ -288,9 +288,10 @@ pub use hooks::{
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
     ArgClass, ArgError, ArgSlot, ArgValue, ArgsOnly, Call, CallResult, Dispatch, DispatchResult,
-    HookArg, HookArgs, HookReturn, Outcome, ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs,
-    SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs,
-    detour_save_registers, detour_save_registers_by_name, detour_typed, detour_typed_by_name,
+    HookArg, HookArgs, HookReturn, Outcome, RegisterConvention, ReturnClass, ReturnValue,
+    SavedRegisterHook, SavedRegs, SavedRegsDispatch, Signature, TypedDetour, WithCall,
+    call_with_saved_regs, call_with_saved_regs_as, detour_save_registers,
+    detour_save_registers_by_name, detour_typed, detour_typed_by_name,
 };
 
 #[cfg(feature = "native")]

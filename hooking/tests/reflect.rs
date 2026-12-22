@@ -37,7 +37,8 @@ fn roots_are_exposed() {
             "ReturnClass",
             "ArgValue",
             "ReturnValue",
-            "Outcome"
+            "Outcome",
+            "RegisterConvention",
         ]
     );
     #[cfg(target_arch = "x86")]

@@ -1,19 +1,17 @@
-//! The trampolines for the System V AMD64 ABI, used everywhere but Windows.
+//! The trampolines for functions that follow the System V AMD64 convention.
+//!
+//! Integer arguments are passed in `rdi, rsi, rdx, rcx, r8, r9` and floats
+//! in `xmm0` to `xmm7`, each set numbered separately, and `al` holds how
+//! many vector registers a variadic call uses.
 
 use super::CallResult;
 use crate::ORIGINAL_FN_CHECKSUM_MAGIC;
 
-/// Integer argument registers: `[rdi, rsi, rdx, rcx, r8, r9]`.
-pub const INT_ARG_REGS: usize = 6;
-/// SSE argument registers: `[xmm0, ..., xmm7]`.
-pub const SSE_ARG_REGS: usize = 8;
-
-/// Naked trampoline for [`Hook::create_save_registers`]. Saves all
-/// System V AMD64 argument registers, calls the dispatch function, and
-/// either restores them for a tail-call to the original or returns an
-/// override value.
+/// Where a hook on a System V function sends its calls: saves the argument
+/// registers, calls the dispatch shim, and either restores them and jumps to
+/// the original or returns the override.
 #[unsafe(naked)]
-pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
+pub(super) unsafe extern "C" fn save_registers_trampoline() {
     core::arch::naked_asm!(
         // Save callee-saved registers for the original pointer and frame.
         "push rbx",
@@ -23,7 +21,7 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         // vector registers carry arguments, so passthrough must restore it.
         "push rax", // at [rbp-8]
 
-        // Verify r10/r11 checksum from hooking's redirect stub.
+        // Verify the r10/r11 checksum from the hook's trampoline.
         "mov rbx, r10",
         "movabs rax, {magic}",
         "xor rax, r10",
@@ -50,10 +48,11 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "movdqu [rsp+0x60], xmm6",
         "movdqu [rsp+0x70], xmm7",
 
-        // Call dispatch(original, int_regs, sse_regs) -> DispatchResult.
-        // DispatchResult is a 16-byte #[repr(C, u64)] enum, so System V returns
-        // it in rax:rdx (rax = discriminant, rdx = payload) — no stack result.
-        "mov rdi, rbx",         // original stub address
+        // Call dispatch(original, int_regs, sse_regs) -> DispatchResult, a
+        // System V function on every host. DispatchResult is a 16-byte
+        // #[repr(C, u64)] enum, returned in rax:rdx (rax = discriminant,
+        // rdx = payload).
+        "mov rdi, rbx",         // the hook's original function
         "lea rsi, [rsp + 128]", // int_regs: past the saved SSE block
         "mov rdx, rsp",         // sse_regs: bottom of stack
 
@@ -65,7 +64,7 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "test rax, rax",
         "jnz 2f",
 
-        // action=0: Passthrough — restore all regs and tail-call original.
+        // Passthrough: restore every register and jump to the original.
         "movdqu xmm0, [rsp+0x00]",
         "movdqu xmm1, [rsp+0x10]",
         "movdqu xmm2, [rsp+0x20]",
@@ -91,25 +90,24 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "jmp r11",
 
         "2:",
-        // action=1 or 2: override return value (payload in rdx).
+        // Override the return value (payload in rdx).
         "cmp rax, 2",
         "je 3f",
-        // action=1: int override — payload into rax.
+        // An integer: payload into rax.
         "mov rax, rdx",
         "jmp 4f",
         "3:",
-        // action=2: float override — payload bits into xmm0.
+        // A float: payload bits into xmm0.
         "movq xmm0, rdx",
         "xor eax, eax",
         "4:",
-        // Clean up frame and return with the override.
         "mov rsp, rbp",
         "pop rbp",
         "pop rbx",
         "ret",
 
         "9:",
-        // r10/r11 checksum mismatch — not called from a hook, bail.
+        // r10/r11 checksum mismatch: not reached through a hook.
         "mov rsp, rbp",
         "pop rbp",
         "pop rbx",
@@ -120,17 +118,16 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
     );
 }
 
-/// Naked trampoline that loads all System V argument registers from
-/// the saved arrays, calls the original function, and writes rax +
-/// xmm0 to the output struct.
+/// Loads the System V argument registers from the saved arrays, calls the
+/// original, and writes `rax` and `xmm0` to the result.
 ///
-/// Args (System V ABI):
-///   rdi = original fn ptr
-///   rsi = int_regs ptr
-///   rdx = sse_regs ptr
-///   rcx = result ptr (CallResult)
+/// Itself a System V function on every host:
+///   rdi = original function
+///   rsi = int_regs
+///   rdx = sse_regs
+///   rcx = result
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn call_original_trampoline(
+pub(super) unsafe extern "sysv64" fn call_original_trampoline(
     _original: usize,
     _int_regs: *const u64,
     _sse_regs: *const [u8; 16],
@@ -142,11 +139,11 @@ pub(super) unsafe extern "C" fn call_original_trampoline(
         "push rbx",
         "push rbp",
         "mov rbp, rsp",
-        // Save original fn ptr and result ptr (they'll be clobbered
-        // when we load the target's argument registers). Pushing the
-        // result ptr leaves rsp 16-byte aligned for the call.
+        // Keep the original and the result pointer, which loading the
+        // argument registers overwrites. Pushing the result pointer leaves
+        // rsp 16-byte aligned for the call.
         "mov rbx, rdi", // original
-        "push rcx",     // result ptr at [rbp-8]
+        "push rcx",     // result pointer at [rbp-8]
         // Load SSE registers from rdx.
         "movdqu xmm0, [rdx+0x00]",
         "movdqu xmm1, [rdx+0x10]",
@@ -156,21 +153,20 @@ pub(super) unsafe extern "C" fn call_original_trampoline(
         "movdqu xmm5, [rdx+0x50]",
         "movdqu xmm6, [rdx+0x60]",
         "movdqu xmm7, [rdx+0x70]",
-        // Load integer registers from rsi (do this last — clobbers
-        // rsi and rdi which we were using for our own args).
+        // Load integer registers from rsi, last: it overwrites rsi and rdi,
+        // which hold this function's own arguments.
         "mov r9,  [rsi+40]",
         "mov r8,  [rsi+32]",
         "mov rcx, [rsi+24]",
         "mov rdx, [rsi+16]",
-        "mov r11, rsi", // save rsi ptr before clobbering
+        "mov r11, rsi",
         "mov rsi, [r11+8]",
         "mov rdi, [r11+0]",
         // al: the most vector registers a variadic callee may need to save
         // (all eight are loaded), as the real count is unknown here.
         "mov eax, 8",
         "call rbx",
-        // Write return values to CallResult.
-        "mov rcx, [rbp-8]",    // result ptr
+        "mov rcx, [rbp-8]",    // result pointer
         "mov [rcx], rax",      // int_val = rax
         "movsd [rcx+8], xmm0", // float_val = xmm0
         "mov rsp, rbp",

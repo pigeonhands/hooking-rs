@@ -28,22 +28,14 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-#[cfg(not(windows))]
-mod sysv;
-#[cfg(not(windows))]
-use self::sysv as abi;
-#[cfg(windows)]
-mod win64;
-#[cfg(windows)]
-use self::win64 as abi;
-
 pub(in crate::hooks) mod call;
+pub(in crate::hooks) mod convention;
 mod hook;
 pub(in crate::hooks) mod signature;
+mod sysv;
+mod win64;
 
-use self::abi::call_original_trampoline;
-pub(in crate::hooks) use self::abi::save_registers_trampoline;
-pub use self::abi::{INT_ARG_REGS, SSE_ARG_REGS};
+pub use self::convention::RegisterConvention;
 pub(in crate::hooks) use self::hook::Detour;
 use self::hook::save_registers_dispatch_shim;
 pub use self::hook::{Dispatch, SavedRegisterHook};
@@ -66,15 +58,37 @@ pub type SavedRegsDispatch = extern "C" fn(
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult;
 
+/// How many integer argument registers a hook on this process's own code
+/// saves: [`RegisterConvention::host`]'s
+/// [`int_arg_regs`](RegisterConvention::int_arg_regs).
+pub const INT_ARG_REGS: usize = RegisterConvention::host().int_arg_regs();
+/// How many SSE argument registers a hook on this process's own code saves:
+/// [`RegisterConvention::host`]'s
+/// [`sse_arg_regs`](RegisterConvention::sse_arg_regs).
+pub const SSE_ARG_REGS: usize = RegisterConvention::host().sse_arg_regs();
+
+/// The code a hook on a function of `convention` sends its calls to: it
+/// saves that convention's argument registers and calls the dispatch shim.
+pub(in crate::hooks) fn save_registers_trampoline(
+    convention: RegisterConvention,
+) -> NonNull<c_void> {
+    let trampoline = match convention {
+        RegisterConvention::SysV64 => sysv::save_registers_trampoline as *mut c_void,
+        RegisterConvention::Win64 => win64::save_registers_trampoline as *mut c_void,
+    };
+    NonNull::new(trampoline).expect("a function has an address")
+}
+
 /// Pointers to the integer and SSE argument registers saved on the
 /// trampoline's stack. Valid only during a dispatch call.
 ///
-/// The registers are stored in the platform's argument order:
+/// The registers are stored in the argument order of the hooked function's
+/// [`RegisterConvention`]:
 ///
-/// | ABI | Integer registers | SSE registers |
+/// | Convention | Integer registers | SSE registers |
 /// | --- | --- | --- |
-/// | System V (linux) | `[rdi, rsi, rdx, rcx, r8, r9]` | `[xmm0, ..., xmm7]` |
-/// | Windows x64 | `[rcx, rdx, r8, r9]` | `[xmm0, ..., xmm3]` |
+/// | [`SysV64`](RegisterConvention::SysV64) | `[rdi, rsi, rdx, rcx, r8, r9]` | `[xmm0, ..., xmm7]` |
+/// | [`Win64`](RegisterConvention::Win64) | `[rcx, rdx, r8, r9]` | `[xmm0, ..., xmm3]` |
 ///
 /// System V numbers integer and SSE arguments separately: in
 /// `f(a: u64, b: f64, c: u64)`, `c` is integer register 1 and `b` is SSE
@@ -97,13 +111,15 @@ pub type SavedRegsDispatch = extern "C" fn(
 /// ```
 #[derive(Debug)]
 pub struct SavedRegs {
+    convention: RegisterConvention,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 }
 
 impl SavedRegs {
     /// The saved registers at `int_regs` and `sse_regs`, as a
-    /// [`SavedRegsDispatch`] is given them.
+    /// [`SavedRegsDispatch`] of a hook on this process's own code is given
+    /// them: registers of [`RegisterConvention::host`].
     ///
     /// # Safety
     /// `int_regs` must point to [`INT_ARG_REGS`] `u64`s and `sse_regs` to
@@ -111,17 +127,41 @@ impl SavedRegs {
     /// as long as the returned value is used, and not read or written
     /// through anything else meanwhile.
     pub unsafe fn from_raw(int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> Self {
-        Self { int_regs, sse_regs }
+        unsafe { Self::from_raw_with_convention(RegisterConvention::host(), int_regs, sse_regs) }
     }
 
-    /// The saved integer argument registers, [`INT_ARG_REGS`] of them, in
-    /// the order listed on [`SavedRegs`].
+    /// The saved registers of a hook on a function of `convention`, as its
+    /// [`SavedRegsDispatch`] is given them.
+    ///
+    /// # Safety
+    /// As for [`from_raw`](Self::from_raw), with `convention`'s
+    /// [`int_arg_regs`](RegisterConvention::int_arg_regs) and
+    /// [`sse_arg_regs`](RegisterConvention::sse_arg_regs) as the lengths.
+    pub unsafe fn from_raw_with_convention(
+        convention: RegisterConvention,
+        int_regs: *mut u64,
+        sse_regs: *mut [u8; 16],
+    ) -> Self {
+        Self {
+            convention,
+            int_regs,
+            sse_regs,
+        }
+    }
+
+    /// The convention the registers were saved by, which gives how many
+    /// there are of each and their order.
+    pub fn convention(&self) -> RegisterConvention {
+        self.convention
+    }
+
+    /// The saved integer argument registers, in the order listed on
+    /// [`SavedRegs`].
     pub fn int_regs(&self) -> *mut u64 {
         self.int_regs
     }
 
-    /// The saved SSE argument registers, [`SSE_ARG_REGS`] of them, 16 bytes
-    /// each.
+    /// The saved SSE argument registers, 16 bytes each.
     pub fn sse_regs(&self) -> *mut [u8; 16] {
         self.sse_regs
     }
@@ -130,7 +170,7 @@ impl SavedRegs {
     /// [`SavedRegs`].
     pub fn read_int(&self, index: u8) -> u64 {
         assert!(
-            (index as usize) < INT_ARG_REGS,
+            (index as usize) < self.convention.int_arg_regs(),
             "integer register index out of range"
         );
         unsafe { *self.int_regs.add(index as usize) }
@@ -139,7 +179,7 @@ impl SavedRegs {
     /// Write integer register at `index`.
     pub fn write_int(&self, index: u8, val: u64) {
         assert!(
-            (index as usize) < INT_ARG_REGS,
+            (index as usize) < self.convention.int_arg_regs(),
             "integer register index out of range"
         );
         unsafe { *self.int_regs.add(index as usize) = val }
@@ -148,7 +188,7 @@ impl SavedRegs {
     /// Read a 32-bit float from SSE argument register `index` (`xmm<index>`).
     pub fn read_f32(&self, index: u8) -> f32 {
         assert!(
-            (index as usize) < SSE_ARG_REGS,
+            (index as usize) < self.convention.sse_arg_regs(),
             "SSE register index out of range"
         );
         let bytes = unsafe { &*self.sse_regs.add(index as usize) };
@@ -158,7 +198,7 @@ impl SavedRegs {
     /// Read a 64-bit float from SSE register at `index`.
     pub fn read_f64(&self, index: u8) -> f64 {
         assert!(
-            (index as usize) < SSE_ARG_REGS,
+            (index as usize) < self.convention.sse_arg_regs(),
             "SSE register index out of range"
         );
         let bytes = unsafe { &*self.sse_regs.add(index as usize) };
@@ -168,7 +208,7 @@ impl SavedRegs {
     /// Write a 32-bit float to SSE register at `index`.
     pub fn write_f32(&self, index: u8, val: f32) {
         assert!(
-            (index as usize) < SSE_ARG_REGS,
+            (index as usize) < self.convention.sse_arg_regs(),
             "SSE register index out of range"
         );
         let bytes = unsafe { &mut *self.sse_regs.add(index as usize) };
@@ -178,7 +218,7 @@ impl SavedRegs {
     /// Write a 64-bit float to SSE register at `index`.
     pub fn write_f64(&self, index: u8, val: f64) {
         assert!(
-            (index as usize) < SSE_ARG_REGS,
+            (index as usize) < self.convention.sse_arg_regs(),
             "SSE register index out of range"
         );
         let bytes = unsafe { &mut *self.sse_regs.add(index as usize) };
@@ -241,19 +281,37 @@ pub struct CallResult {
     pub float_val: f64,
 }
 
-/// Calls `original` with the integer and SSE registers from the
-/// saved-register arrays, as if the original function had been called
-/// directly. Returns both `rax` and `xmm0` so the caller can pick
-/// the right one based on the return type.
+/// Calls `original`, a function of this process's own convention, with the
+/// integer and SSE registers from the saved-register arrays, as if the
+/// original function had been called directly. Returns both `rax` and
+/// `xmm0` so the caller can pick the right one based on the return type.
 ///
 /// # Safety
 ///
-/// `original` must be a valid function pointer (the stub returned by
-/// hooking). `int_regs` must point to at least [`INT_ARG_REGS`] `u64`s and
-/// `sse_regs` to at least [`SSE_ARG_REGS`] 16-byte slots, as the
-/// [`SavedRegsDispatch`] callback receives them. Arguments the original
-/// takes on the stack aren't passed.
+/// `original` must be a hook's original function. `int_regs` must point to
+/// at least [`INT_ARG_REGS`] `u64`s and `sse_regs` to at least
+/// [`SSE_ARG_REGS`] 16-byte slots, as the [`SavedRegsDispatch`] callback
+/// receives them. Arguments the original takes on the stack aren't passed.
 pub unsafe fn call_with_saved_regs(
+    original: NonNull<c_void>,
+    int_regs: *const u64,
+    sse_regs: *const [u8; 16],
+) -> CallResult {
+    unsafe { call_with_saved_regs_as(RegisterConvention::host(), original, int_regs, sse_regs) }
+}
+
+/// As [`call_with_saved_regs`], for an `original` that follows `convention`:
+/// its registers are loaded from the arrays, and it is called as that
+/// convention requires (with shadow space, for
+/// [`Win64`](RegisterConvention::Win64)).
+///
+/// # Safety
+/// As for [`call_with_saved_regs`], with `convention`'s
+/// [`int_arg_regs`](RegisterConvention::int_arg_regs) and
+/// [`sse_arg_regs`](RegisterConvention::sse_arg_regs) as the lengths, and
+/// `original` a function of that convention.
+pub unsafe fn call_with_saved_regs_as(
+    convention: RegisterConvention,
     original: NonNull<c_void>,
     int_regs: *const u64,
     sse_regs: *const [u8; 16],
@@ -262,13 +320,17 @@ pub unsafe fn call_with_saved_regs(
         int_val: 0,
         float_val: 0.0,
     };
+    let call = match convention {
+        RegisterConvention::SysV64 => sysv::call_original_trampoline,
+        RegisterConvention::Win64 => win64::call_original_trampoline,
+    };
     unsafe {
-        call_original_trampoline(
+        call(
             original.as_ptr() as usize,
             int_regs,
             sse_regs,
-            &mut result as *mut CallResult,
-        );
-    }
+            &raw mut result,
+        )
+    };
     result
 }

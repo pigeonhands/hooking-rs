@@ -141,6 +141,17 @@ pub enum HookingError {
     #[error(transparent)]
     Stubbing(stubbing::Error),
 
+    /// A signature of one calling convention was given to a save-registers
+    /// hook that saves the registers of another.
+    #[cfg(target_arch = "x86_64")]
+    #[error("a {signature} signature doesn't fit a hook that saves {hook} registers")]
+    ConventionMismatch {
+        /// The convention the hook saves registers by.
+        hook: crate::hooks::RegisterConvention,
+        /// The convention of the signature given.
+        signature: crate::hooks::RegisterConvention,
+    },
+
     /// Building a native hook's callback or original from its signature
     /// failed.
     #[cfg(feature = "native")]

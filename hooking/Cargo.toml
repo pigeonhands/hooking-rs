@@ -18,7 +18,7 @@ macros = ["dep:hooking_macros", "dep:ctor"]
 reflect = ["dep:facet", "stubbing/reflect"]
 # Native hooks: a detour for any signature the `native` crate describes (stack
 # arguments, structs by value, x86 conventions), via `HookBuilder::native`.
-native = ["dep:native"]
+native = ["native/stubs"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -30,7 +30,7 @@ stubbing = { version = "0.1.1", path = "../../stubbing" }
 thiserror = "2.0.18"
 hooking_macros = { version = "0.7", path = "../hooking_macros/", optional = true}
 ctor = { version = "1.0.7", optional = true }
-native = { version = "0.1.1", path = "../../native", optional = true }
+native = { version = "0.1.1", path = "../../native", default-features = false }
 
 [dev-dependencies]
 stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format"] }

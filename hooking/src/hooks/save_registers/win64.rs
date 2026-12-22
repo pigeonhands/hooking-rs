@@ -1,4 +1,4 @@
-//! The trampolines for the Windows x64 ABI.
+//! The trampolines for functions that follow the Windows x64 convention.
 //!
 //! The first four arguments are passed in `rcx, rdx, r8, r9`, or in
 //! `xmm0-xmm3` for floats: the Nth argument uses slot N of whichever set
@@ -8,24 +8,18 @@
 use super::CallResult;
 use crate::ORIGINAL_FN_CHECKSUM_MAGIC;
 
-/// Integer argument registers: `[rcx, rdx, r8, r9]`.
-pub const INT_ARG_REGS: usize = 4;
-/// SSE argument registers: `[xmm0, ..., xmm3]`.
-pub const SSE_ARG_REGS: usize = 4;
-
-/// Naked trampoline for [`Hook::create_save_registers`](crate::Hook::create_save_registers).
-/// Saves the Windows x64 argument registers, calls the dispatch function,
-/// and either restores them for a tail-call to the original or returns an
-/// override value.
+/// Where a hook on a Windows x64 function sends its calls: saves the
+/// argument registers, calls the dispatch shim, and either restores them and
+/// jumps to the original or returns the override.
 #[unsafe(naked)]
-pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
+pub(super) unsafe extern "C" fn save_registers_trampoline() {
     core::arch::naked_asm!(
         // Jumped to from the hook's trampoline, so rsp is 8 past a 16-byte
         // boundary, as at the start of any function.
         "push rbx",
         "push rbp",
         "mov rbp, rsp",
-        // Verify the r10/r11 checksum from hooking's trampoline.
+        // Verify the r10/r11 checksum from the hook's trampoline.
         "mov rbx, r10",
         "movabs rax, {magic}",
         "xor rax, r10",
@@ -43,27 +37,49 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "movdqu [rsp+0x10], xmm1",
         "movdqu [rsp+0x20], xmm2",
         "movdqu [rsp+0x30], xmm3",
-        // Allocate the DispatchResult buffer (16-byte enum; 32 for alignment).
-        "sub rsp, 32",
-        // Call dispatch(original, int_regs, sse_regs) -> DispatchResult. Win64
-        // returns a 16-byte struct via a hidden pointer in rcx, so the three
-        // real args shift to rdx, r8, r9.
-        "mov rcx, rsp",             // sret: result buffer (bottom of stack)
-        "mov rdx, rbx",             // original stub address
-        "lea r8, [rsp + 32 + 64]",  // int_regs: past result + sse
-        "lea r9, [rsp + 32]",       // sse_regs: past result
-        // Stack: ret(8) + rbx(8) + rbp(8) + ints(32) + sse(64) + result(32)
-        // = 152, which is 8 past a 16-byte boundary. 32 bytes of shadow
-        // space plus 8 aligns it for the call.
-        "sub rsp, 40",
+        // The dispatch shim is a System V function, which may use registers
+        // a Windows x64 caller expects back: rsi, rdi and xmm6-xmm15.
+        "push rsi",
+        "push rdi",
+        // Stack so far: ret(8) + rbx(8) + rbp(8) + ints(32) + sse(64)
+        // + rsi, rdi(16) = 136. 160 for the ten registers and 8 more make
+        // it a multiple of 16 for the call.
+        "sub rsp, 168",
+        "movdqu [rsp+0x00], xmm6",
+        "movdqu [rsp+0x10], xmm7",
+        "movdqu [rsp+0x20], xmm8",
+        "movdqu [rsp+0x30], xmm9",
+        "movdqu [rsp+0x40], xmm10",
+        "movdqu [rsp+0x50], xmm11",
+        "movdqu [rsp+0x60], xmm12",
+        "movdqu [rsp+0x70], xmm13",
+        "movdqu [rsp+0x80], xmm14",
+        "movdqu [rsp+0x90], xmm15",
+        // Call dispatch(original, int_regs, sse_regs) -> DispatchResult, by
+        // the System V convention: arguments in rdi, rsi, rdx, and the
+        // 16-byte result in rax:rdx (rax = discriminant, rdx = payload).
+        "mov rdi, rbx",                    // the hook's original function
+        "lea rsi, [rsp + 168 + 16 + 64]",  // int_regs
+        "lea rdx, [rsp + 168 + 16]",       // sse_regs
         "call {dispatch}",
-        "add rsp, 40",
-        // result buffer at [rsp]: discriminant at +0, payload at +8.
-        "mov rax, [rsp]",
+        "movdqu xmm6, [rsp+0x00]",
+        "movdqu xmm7, [rsp+0x10]",
+        "movdqu xmm8, [rsp+0x20]",
+        "movdqu xmm9, [rsp+0x30]",
+        "movdqu xmm10, [rsp+0x40]",
+        "movdqu xmm11, [rsp+0x50]",
+        "movdqu xmm12, [rsp+0x60]",
+        "movdqu xmm13, [rsp+0x70]",
+        "movdqu xmm14, [rsp+0x80]",
+        "movdqu xmm15, [rsp+0x90]",
+        "add rsp, 168",
+        "pop rdi",
+        "pop rsi",
+        // rax = discriminant (0 = passthrough, 1 = int, 2 = float).
         "test rax, rax",
         "jnz 2f",
-        // action=0: Passthrough - restore all regs and tail-call original.
-        "add rsp, 32",
+        // Passthrough: restore every argument register and jump to the
+        // original.
         "movdqu xmm0, [rsp+0x00]",
         "movdqu xmm1, [rsp+0x10]",
         "movdqu xmm2, [rsp+0x20]",
@@ -79,24 +95,24 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
         "pop rbx",
         "jmp rax",
         "2:",
-        // action=1 or 2: override return value (payload at [rsp+8]).
+        // Override the return value (payload in rdx).
         "cmp rax, 2",
         "je 3f",
-        // action=1: int override - load payload into rax.
-        "mov rax, [rsp + 8]",
+        // An integer: payload into rax.
+        "mov rax, rdx",
         "jmp 4f",
         "3:",
-        // action=2: float override - load payload bits into xmm0.
-        "movsd xmm0, [rsp + 8]",
+        // A float: payload bits into xmm0.
+        "movq xmm0, rdx",
         "xor eax, eax",
         "4:",
-        // Clean up frame and return with the override.
         "mov rsp, rbp",
         "pop rbp",
         "pop rbx",
         "ret",
         "9:",
-        // r10/r11 checksum mismatch - not called from a hook, bail.
+        // r10/r11 checksum mismatch: not reached through a hook.
+        "mov rsp, rbp",
         "pop rbp",
         "pop rbx",
         "ret",
@@ -105,17 +121,20 @@ pub(in crate::hooks) unsafe extern "C" fn save_registers_trampoline() {
     );
 }
 
-/// Naked trampoline that loads the Windows x64 argument registers from the
-/// saved arrays, calls the original function, and writes rax + xmm0 to the
-/// output struct.
+/// Loads the Windows x64 argument registers from the saved arrays, calls
+/// the original with shadow space, and writes `rax` and `xmm0` to the
+/// result.
 ///
-/// Args (Windows x64 ABI):
-///   rcx = original fn ptr
-///   rdx = int_regs ptr
-///   r8  = sse_regs ptr
-///   r9  = result ptr (CallResult)
+/// Itself a System V function on every host:
+///   rdi = original function
+///   rsi = int_regs
+///   rdx = sse_regs
+///   rcx = result
+///
+/// The original keeps every register a System V caller expects back, as the
+/// Windows x64 convention keeps those and more.
 #[unsafe(naked)]
-pub(super) unsafe extern "C" fn call_original_trampoline(
+pub(super) unsafe extern "sysv64" fn call_original_trampoline(
     _original: usize,
     _int_regs: *const u64,
     _sse_regs: *const [u8; 16],
@@ -127,29 +146,26 @@ pub(super) unsafe extern "C" fn call_original_trampoline(
         "push rbx",
         "push rbp",
         "mov rbp, rsp",
-        // Save the original fn ptr and result ptr, which loading the
-        // argument registers would overwrite. Pushing the result ptr
-        // leaves rsp 16-byte aligned.
-        "mov rbx, rcx", // original
-        "push r9",      // result ptr at [rbp-8]
-        // Load SSE registers from r8.
-        "movdqu xmm0, [r8+0x00]",
-        "movdqu xmm1, [r8+0x10]",
-        "movdqu xmm2, [r8+0x20]",
-        "movdqu xmm3, [r8+0x30]",
-        // Load integer registers from rdx (last, as it overwrites rdx and
-        // r8, which hold our own arguments).
-        "mov rax, rdx",
-        "mov rcx, [rax+0]",
-        "mov rdx, [rax+8]",
-        "mov r8,  [rax+16]",
-        "mov r9,  [rax+24]",
+        // Keep the original and the result pointer, which loading the
+        // argument registers overwrites. Pushing the result pointer leaves
+        // rsp 16-byte aligned.
+        "mov rbx, rdi", // original
+        "push rcx",     // result pointer at [rbp-8]
+        // Load SSE registers from rdx.
+        "movdqu xmm0, [rdx+0x00]",
+        "movdqu xmm1, [rdx+0x10]",
+        "movdqu xmm2, [rdx+0x20]",
+        "movdqu xmm3, [rdx+0x30]",
+        // Load integer registers from rsi.
+        "mov rcx, [rsi+0]",
+        "mov rdx, [rsi+8]",
+        "mov r8,  [rsi+16]",
+        "mov r9,  [rsi+24]",
         // Shadow space for the callee; rsp stays 16-byte aligned.
         "sub rsp, 32",
         "call rbx",
         "add rsp, 32",
-        // Write return values to CallResult.
-        "mov rcx, [rbp-8]",    // result ptr
+        "mov rcx, [rbp-8]",    // result pointer
         "mov [rcx], rax",      // int_val = rax
         "movsd [rcx+8], xmm0", // float_val = xmm0
         "mov rsp, rbp",

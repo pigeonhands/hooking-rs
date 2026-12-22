@@ -31,10 +31,9 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 
 use super::Dispatch;
+use super::convention::{MAX_INT_ARG_REGS, MAX_SSE_ARG_REGS};
 use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
-use super::{
-    CallResult, DispatchResult, INT_ARG_REGS, SSE_ARG_REGS, SavedRegs, call_with_saved_regs,
-};
+use super::{CallResult, DispatchResult, SavedRegs, call_with_saved_regs_as};
 
 /// One argument's value, in its [`ArgClass`].
 #[cfg_attr(feature = "reflect", derive(facet::Facet))]
@@ -203,7 +202,8 @@ impl<'a> Call<'a> {
     ///
     /// # Safety
     /// `original` and `regs` must be those of a save-registers dispatch that
-    /// is still running, and `signature` must describe the hooked function.
+    /// is still running, and `signature` must describe the hooked function,
+    /// in the convention `regs` were saved by.
     pub unsafe fn from_saved_regs(
         original: NonNull<c_void>,
         regs: &'a SavedRegs,
@@ -313,8 +313,14 @@ impl<'a> Call<'a> {
         if let Some(returned) = self.result.get() {
             return returned;
         }
+        // The registers are the convention's, saved for this call.
         let raw = unsafe {
-            call_with_saved_regs(self.original, self.regs.int_regs(), self.regs.sse_regs())
+            call_with_saved_regs_as(
+                self.regs.convention(),
+                self.original,
+                self.regs.int_regs(),
+                self.regs.sse_regs(),
+            )
         };
         let returned = ReturnValue::from_call_result(&raw, self.signature.return_class());
         self.result.set(Some(returned));
@@ -341,33 +347,43 @@ impl<'a> Call<'a> {
         }
         // A copy of the saved registers, so a register outside the signature
         // (such as `al` for a variadic function) keeps the caller's value.
-        let mut int_regs = [0u64; INT_ARG_REGS];
-        let mut sse_regs = [[0u8; 16]; SSE_ARG_REGS];
+        let convention = self.regs.convention();
+        let mut int_regs = [0u64; MAX_INT_ARG_REGS];
+        let mut sse_regs = [[0u8; 16]; MAX_SSE_ARG_REGS];
         // The saved registers hold this many of each, while the dispatch runs.
         unsafe {
             int_regs
                 .as_mut_ptr()
-                .copy_from_nonoverlapping(self.regs.int_regs(), INT_ARG_REGS);
+                .copy_from_nonoverlapping(self.regs.int_regs(), convention.int_arg_regs());
             sse_regs
                 .as_mut_ptr()
-                .copy_from_nonoverlapping(self.regs.sse_regs, SSE_ARG_REGS);
+                .copy_from_nonoverlapping(self.regs.sse_regs(), convention.sse_arg_regs());
         }
         // A 16-byte argument passed by reference points at a copy of its own
         // here, so the caller's copy isn't written either.
-        let mut pair_copies = [[0u64; 2]; INT_ARG_REGS];
+        let mut pair_copies = [[0u64; 2]; MAX_INT_ARG_REGS];
         for slot in self.signature.slots() {
             if let &ArgSlot::IntPairByRef(n) = slot {
                 int_regs[n as usize] = pair_copies[n as usize].as_mut_ptr() as u64;
             }
         }
-        // Both arrays hold every register, and outlive the copy.
-        let copy = unsafe { SavedRegs::from_raw(int_regs.as_mut_ptr(), sse_regs.as_mut_ptr()) };
+        // Both arrays hold every register of the convention, and outlive the
+        // copy.
+        let copy = unsafe {
+            SavedRegs::from_raw_with_convention(
+                convention,
+                int_regs.as_mut_ptr(),
+                sse_regs.as_mut_ptr(),
+            )
+        };
         // Writes go to the copy only, so an error leaves nothing behind.
         for (index, &value) in args.iter().enumerate() {
             self.write_arg(&copy, index, value)?;
         }
         // The copy holds every argument register the original reads.
-        let raw = unsafe { call_with_saved_regs(self.original, copy.int_regs(), copy.sse_regs()) };
+        let raw = unsafe {
+            call_with_saved_regs_as(convention, self.original, copy.int_regs(), copy.sse_regs())
+        };
         let returned = ReturnValue::from_call_result(&raw, self.signature.return_class());
         self.result.set(Some(returned));
         Ok(returned)

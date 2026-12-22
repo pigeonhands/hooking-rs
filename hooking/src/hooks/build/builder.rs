@@ -33,7 +33,7 @@ use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_o
 use crate::hooks::save_registers::signature::Signature;
 #[cfg(target_arch = "x86_64")]
 use crate::hooks::save_registers::{
-    Detour, Dispatch, DispatchResult, SavedRegisterHook, SavedRegsDispatch,
+    Detour, Dispatch, DispatchResult, RegisterConvention, SavedRegisterHook, SavedRegsDispatch,
 };
 
 /// What a [`HookBuilder`] places a hook on: a resolved address, a symbol to
@@ -177,6 +177,8 @@ pub struct HookBuilder<'t, 'w> {
     original: Option<&'t dyn OriginalSlot>,
     context: usize,
     steps: [Option<TargetStep>; MAX_TARGET_STEPS],
+    #[cfg(target_arch = "x86_64")]
+    register_convention: Option<RegisterConvention>,
 }
 
 impl std::fmt::Debug for HookBuilder<'_, '_> {
@@ -204,6 +206,8 @@ impl<'t> HookBuilder<'t, 'static> {
             original: None,
             context: 0,
             steps: [None; MAX_TARGET_STEPS],
+            #[cfg(target_arch = "x86_64")]
+            register_convention: None,
         }
     }
 
@@ -256,6 +260,8 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
             original: self.original,
             context: self.context,
             steps: self.steps,
+            #[cfg(target_arch = "x86_64")]
+            register_convention: self.register_convention,
         }
     }
 
@@ -332,6 +338,49 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// ```
     pub fn context(self, context: usize) -> Self {
         Self { context, ..self }
+    }
+
+    /// Say which calling convention the target follows, for the detours
+    /// that save its argument registers:
+    /// [`detour_save_registers`](Self::detour_save_registers),
+    /// [`detour_save_registers_fn`](Self::detour_save_registers_fn) and
+    /// [`detour_typed`](Self::detour_typed). Without it they take the
+    /// target for this process's own code ([`RegisterConvention::host`]).
+    ///
+    /// For code of another convention than the host's: a Linux process
+    /// hooking Windows code that runs in it under Wine says
+    /// [`RegisterConvention::Win64`].
+    /// [`detour_save_registers_call`](Self::detour_save_registers_call)
+    /// takes the convention from its [`Signature`], and fails if this names
+    /// another.
+    ///
+    /// ```no_run
+    /// use hooking::{HookBuilder, RegisterConvention};
+    ///
+    /// // `DamageDealt(entity*, float)` in a Windows game, hooked from a
+    /// // library loaded into its Wine process.
+    /// let hook = unsafe {
+    ///     HookBuilder::pattern(Some(c"game.exe"), "48 89 5C 24 08 57 48 83 EC 30 0F 29 74 24 20")
+    ///         .register_convention(RegisterConvention::Win64)
+    ///         .detour_typed(|_entity: usize, damage: f32| -> Option<()> {
+    ///             println!("{damage} damage");
+    ///             None
+    ///         })
+    /// };
+    /// ```
+    #[cfg(target_arch = "x86_64")]
+    pub fn register_convention(self, convention: RegisterConvention) -> Self {
+        Self {
+            register_convention: Some(convention),
+            ..self
+        }
+    }
+
+    /// The convention a detour saves registers by: the one given, or the
+    /// host's.
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::hooks) fn convention(&self) -> RegisterConvention {
+        self.register_convention.unwrap_or_default()
     }
 
     /// The words placed before the hook's original function.
@@ -451,6 +500,11 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// dispatch be swapped later with
     /// [`set_dispatch`](SavedRegisterHook::set_dispatch).
     ///
+    /// The dispatch is given the registers of the target's convention
+    /// ([`register_convention`](Self::register_convention), or the host's):
+    /// wrap them with [`SavedRegs::from_raw_with_convention`](crate::SavedRegs::from_raw_with_convention)
+    /// when it isn't the host's.
+    ///
     /// # Safety
     /// The target must point to the start of a function.
     #[cfg(target_arch = "x86_64")]
@@ -460,7 +514,13 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     ) -> Result<SavedRegisterHook<'w>> {
         let target = unsafe { self.resolve_target()? };
         let hook = unsafe {
-            SavedRegisterHook::install(&self.writer, target, self.context, Detour::raw(dispatch))?
+            SavedRegisterHook::install(
+                &self.writer,
+                target,
+                self.context,
+                self.convention(),
+                Detour::raw(dispatch),
+            )?
         };
         self.record_original(hook.original_function());
         Ok(hook)
@@ -479,7 +539,13 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     {
         let target = unsafe { self.resolve_target()? };
         let hook = unsafe {
-            SavedRegisterHook::install(&self.writer, target, self.context, Detour::closure(detour))?
+            SavedRegisterHook::install(
+                &self.writer,
+                target,
+                self.context,
+                self.convention(),
+                Detour::closure(detour),
+            )?
         };
         self.record_original(hook.original_function());
         Ok(hook)
@@ -506,6 +572,9 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// .unwrap();
     /// ```
     ///
+    /// The hook saves the registers of the signature's convention
+    /// ([`Signature::with_convention`]), and calls the original by it.
+    ///
     /// Fails with [`ArgError::OnStack`](crate::hooks::ArgError::OnStack) if an
     /// argument is passed on the stack, as a detour only has the saved
     /// registers.
@@ -523,6 +592,19 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
     {
         registers_only(&signature)?;
-        unsafe { self.detour_save_registers_fn(call_detour(signature, detour)) }
+        let convention = signature.convention();
+        if self
+            .register_convention
+            .is_some_and(|given| given != convention)
+        {
+            return Err(HookingError::ConventionMismatch {
+                hook: self.convention(),
+                signature: convention,
+            });
+        }
+        unsafe {
+            self.register_convention(convention)
+                .detour_save_registers_fn(call_detour(signature, detour))
+        }
     }
 }

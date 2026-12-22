@@ -7,14 +7,14 @@ use std::panic::AssertUnwindSafe;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use crate::error::Result;
+use crate::error::{HookingError, Result};
 use crate::hooks::HookWriter;
 use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::hook::Hook;
 use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
 use crate::hooks::save_registers::signature::Signature;
 
-use super::{DispatchResult, SavedRegs, SavedRegsDispatch};
+use super::{DispatchResult, RegisterConvention, SavedRegs, SavedRegsDispatch};
 use crate::hooks::context::{self, HookWords};
 
 /// The saved argument registers of one hooked call, handed to a closure detour.
@@ -27,12 +27,18 @@ pub struct Dispatch<'a> {
 
 /// How the dispatch shim calls a detour: with the call's registers and the
 /// detour's data.
-type DetourEntry =
-    extern "C-unwind" fn(NonNull<c_void>, *mut u64, *mut [u8; 16], *mut c_void) -> DispatchResult;
+type DetourEntry = extern "C-unwind" fn(
+    NonNull<c_void>,
+    RegisterConvention,
+    *mut u64,
+    *mut [u8; 16],
+    *mut c_void,
+) -> DispatchResult;
 
 /// The entry for a raw [`SavedRegsDispatch`]: `data` is the dispatch.
 extern "C-unwind" fn raw_entry(
     original: NonNull<c_void>,
+    _convention: RegisterConvention,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
@@ -81,6 +87,7 @@ impl Detour {
 /// `*const F`.
 extern "C-unwind" fn closure_entry<F>(
     original: NonNull<c_void>,
+    convention: RegisterConvention,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
@@ -91,8 +98,9 @@ where
     // SAFETY: the cell points at this entry only with an `F` as data, which
     // stays alive while the hook can reach it.
     let detour = unsafe { &*data.cast::<F>() };
-    // SAFETY: the trampoline's saved registers, for this call only.
-    let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
+    // SAFETY: the registers the hook's trampoline saved, by the hook's
+    // convention, for this call only.
+    let regs = unsafe { SavedRegs::from_raw_with_convention(convention, int_regs, sse_regs) };
     detour(Dispatch {
         original,
         regs: &regs,
@@ -103,6 +111,8 @@ where
 /// the hook's detour cell word, and it is freed only with the code.
 struct DetourCell {
     current: AtomicPtr<Detour>,
+    /// The hooked function's convention, by which the registers were saved.
+    convention: RegisterConvention,
 }
 
 /// What every save-registers trampoline calls with the registers it saved:
@@ -110,7 +120,10 @@ struct DetourCell {
 ///
 /// A panic in the detour passes the call through to the original, as it
 /// can't unwind into the hooked code. This is the only place one is caught.
-pub(super) extern "C" fn save_registers_dispatch_shim(
+///
+/// A System V function on every host, so each convention's trampoline is
+/// written once, whatever it runs on.
+pub(super) extern "sysv64" fn save_registers_dispatch_shim(
     original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
@@ -125,7 +138,7 @@ pub(super) extern "C" fn save_registers_dispatch_shim(
         return DispatchResult::Passthrough;
     };
     std::panic::catch_unwind(AssertUnwindSafe(|| {
-        (detour.entry)(original, int_regs, sse_regs, detour.data)
+        (detour.entry)(original, cell.convention, int_regs, sse_regs, detour.data)
     }))
     .unwrap_or(DispatchResult::Passthrough)
 }
@@ -199,17 +212,19 @@ impl<'a> SavedRegisterHook<'a> {
         writer: &HookWriter<'a>,
         target: NonNull<c_void>,
         context: usize,
+        convention: RegisterConvention,
         detour: Detour,
     ) -> Result<Self> {
         let detour = Box::into_raw(Box::new(detour));
         let cell = NonNull::from(Box::leak(Box::new(DetourCell {
             current: AtomicPtr::new(detour),
+            convention,
         })));
         let words = HookWords {
             context,
             detour_cell: cell.as_ptr() as usize,
         };
-        match unsafe { writer.install_save_registers(target, words) } {
+        match unsafe { writer.install_save_registers(target, words, convention) } {
             Ok(hook) => Ok(Self {
                 hook,
                 cell,
@@ -222,6 +237,15 @@ impl<'a> SavedRegisterHook<'a> {
                 Err(error)
             }
         }
+    }
+
+    /// The hooked function's calling convention, by which its argument
+    /// registers are saved: the host's, unless the hook was made with
+    /// [`HookBuilder::register_convention`] or from a
+    /// [`Signature::with_convention`].
+    pub fn convention(&self) -> RegisterConvention {
+        // SAFETY: the cell lives until `release_quiescent` consumes the hook.
+        unsafe { self.cell.as_ref() }.convention
     }
 
     /// Point the hook at `detour`, keeping the one it replaces.
@@ -251,7 +275,8 @@ impl<'a> SavedRegisterHook<'a> {
     /// `signature`, as [`HookBuilder::detour_save_registers_call`](crate::HookBuilder::detour_save_registers_call)
     /// installs. Takes effect on the next call, as
     /// [`set_dispatch`](Self::set_dispatch) does. Fails, keeping the current
-    /// detour, if an argument is passed on the stack.
+    /// detour, if an argument is passed on the stack, or if `signature` is
+    /// of another convention than the hook saves registers by.
     ///
     /// # Safety
     /// `signature` must describe the hooked function.
@@ -260,6 +285,12 @@ impl<'a> SavedRegisterHook<'a> {
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
     {
         registers_only(&signature)?;
+        if signature.convention() != self.convention() {
+            return Err(HookingError::ConventionMismatch {
+                hook: self.convention(),
+                signature: signature.convention(),
+            });
+        }
         unsafe { self.set_detour(call_detour(signature, detour)) };
         Ok(())
     }
