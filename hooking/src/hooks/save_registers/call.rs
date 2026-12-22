@@ -313,8 +313,9 @@ impl<'a> Call<'a> {
         if let Some(returned) = self.result.get() {
             return returned;
         }
-        let raw =
-            unsafe { call_with_saved_regs(self.original, self.regs.int_regs, self.regs.sse_regs) };
+        let raw = unsafe {
+            call_with_saved_regs(self.original, self.regs.int_regs(), self.regs.sse_regs())
+        };
         let returned = ReturnValue::from_call_result(&raw, self.signature.return_class());
         self.result.set(Some(returned));
         returned
@@ -346,7 +347,7 @@ impl<'a> Call<'a> {
         unsafe {
             int_regs
                 .as_mut_ptr()
-                .copy_from_nonoverlapping(self.regs.int_regs, INT_ARG_REGS);
+                .copy_from_nonoverlapping(self.regs.int_regs(), INT_ARG_REGS);
             sse_regs
                 .as_mut_ptr()
                 .copy_from_nonoverlapping(self.regs.sse_regs, SSE_ARG_REGS);
@@ -359,16 +360,14 @@ impl<'a> Call<'a> {
                 int_regs[n as usize] = pair_copies[n as usize].as_mut_ptr() as u64;
             }
         }
-        let copy = SavedRegs {
-            int_regs: int_regs.as_mut_ptr(),
-            sse_regs: sse_regs.as_mut_ptr(),
-        };
+        // Both arrays hold every register, and outlive the copy.
+        let copy = unsafe { SavedRegs::from_raw(int_regs.as_mut_ptr(), sse_regs.as_mut_ptr()) };
         // Writes go to the copy only, so an error leaves nothing behind.
         for (index, &value) in args.iter().enumerate() {
             self.write_arg(&copy, index, value)?;
         }
         // The copy holds every argument register the original reads.
-        let raw = unsafe { call_with_saved_regs(self.original, copy.int_regs, copy.sse_regs) };
+        let raw = unsafe { call_with_saved_regs(self.original, copy.int_regs(), copy.sse_regs()) };
         let returned = ReturnValue::from_call_result(&raw, self.signature.return_class());
         self.result.set(Some(returned));
         Ok(returned)

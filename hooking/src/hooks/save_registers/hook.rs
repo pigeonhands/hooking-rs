@@ -14,7 +14,8 @@ use crate::hooks::hook::Hook;
 use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
 use crate::hooks::save_registers::signature::Signature;
 
-use super::{DispatchResult, SaveRegsEntry, SavedRegs, SavedRegsDispatch, raw_entry};
+use super::{DispatchResult, SavedRegs, SavedRegsDispatch};
+use crate::hooks::context::{self, HookWords};
 
 /// The saved argument registers of one hooked call, handed to a closure detour.
 pub struct Dispatch<'a> {
@@ -24,10 +25,26 @@ pub struct Dispatch<'a> {
     pub regs: &'a SavedRegs,
 }
 
+/// How the dispatch shim calls a detour: with the call's registers and the
+/// detour's data.
+type DetourEntry =
+    extern "C-unwind" fn(NonNull<c_void>, *mut u64, *mut [u8; 16], *mut c_void) -> DispatchResult;
+
+/// The entry for a raw [`SavedRegsDispatch`]: `data` is the dispatch.
+extern "C-unwind" fn raw_entry(
+    original: NonNull<c_void>,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+    data: *mut c_void,
+) -> DispatchResult {
+    let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(data) };
+    dispatch(original, int_regs, sse_regs)
+}
+
 /// A detour the hook's cell points at: the entry the dispatch shim calls,
 /// its data, and how to free that data.
 pub(in crate::hooks) struct Detour {
-    entry: SaveRegsEntry,
+    entry: DetourEntry,
     data: *mut c_void,
     /// Frees `data`, or does nothing for a raw dispatch.
     free: unsafe fn(*mut c_void),
@@ -60,10 +77,9 @@ impl Detour {
     }
 }
 
-/// The [`SaveRegsEntry`] for a closure detour of type `F`: `data` is a
-/// `*const F`. A panic in the closure passes the call through to the
-/// original, as it can't unwind into the hooked code.
-extern "C" fn closure_entry<F>(
+/// The [`DetourEntry`] for a closure detour of type `F`: `data` is a
+/// `*const F`.
+extern "C-unwind" fn closure_entry<F>(
     original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
@@ -72,42 +88,46 @@ extern "C" fn closure_entry<F>(
 where
     F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
 {
-    std::panic::catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the cell points at this entry only with an `F` as data,
-        // which stays alive while the hook can reach it.
-        let detour = unsafe { &*data.cast::<F>() };
-        let regs = SavedRegs { int_regs, sse_regs };
-        detour(Dispatch {
-            original,
-            regs: &regs,
-        })
-    }))
-    .unwrap_or(DispatchResult::Passthrough)
+    // SAFETY: the cell points at this entry only with an `F` as data, which
+    // stays alive while the hook can reach it.
+    let detour = unsafe { &*data.cast::<F>() };
+    // SAFETY: the trampoline's saved registers, for this call only.
+    let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
+    detour(Dispatch {
+        original,
+        regs: &regs,
+    })
 }
 
-/// Where a [`SavedRegisterHook`]'s code finds its detour: written into the
-/// code once, as the context's data, and freed only with the code.
+/// Where a [`SavedRegisterHook`]'s code finds its detour: its address is
+/// the hook's detour cell word, and it is freed only with the code.
 struct DetourCell {
     current: AtomicPtr<Detour>,
 }
 
-/// The [`SaveRegsEntry`] the code of every [`SavedRegisterHook`] calls:
-/// `data` is its `DetourCell`, which names the detour to run (or none, to
-/// pass through).
-extern "C" fn cell_entry(
+/// What every save-registers trampoline calls with the registers it saved:
+/// runs the detour of the hook whose original function is `original`.
+///
+/// A panic in the detour passes the call through to the original, as it
+/// can't unwind into the hooked code. This is the only place one is caught.
+pub(super) extern "C" fn save_registers_dispatch_shim(
     original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
-    data: *mut c_void,
 ) -> DispatchResult {
-    // SAFETY: the cell, and a detour it points at, are only freed once no
-    // call can be running the hook's code.
-    let cell = unsafe { &*data.cast::<DetourCell>() };
-    let detour = cell.current.load(Ordering::Acquire);
-    match unsafe { detour.as_ref() } {
-        Some(detour) => (detour.entry)(original, int_regs, sse_regs, detour.data),
-        None => DispatchResult::Passthrough,
-    }
+    // SAFETY: the trampoline passes the original of its own hook, whose cell
+    // (and a detour it points at) are only freed once no call can be here.
+    let cell = unsafe { context::detour_cell(original) } as *const DetourCell;
+    let Some(cell) = (unsafe { cell.as_ref() }) else {
+        return DispatchResult::Passthrough;
+    };
+    let Some(detour) = (unsafe { cell.current.load(Ordering::Acquire).as_ref() }) else {
+        return DispatchResult::Passthrough;
+    };
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        (detour.entry)(original, int_regs, sse_regs, detour.data)
+    }))
+    .unwrap_or(DispatchResult::Passthrough)
 }
 
 /// A save-registers hook, as returned by
@@ -148,7 +168,7 @@ extern "C" fn cell_entry(
 /// .unwrap();
 /// unsafe { hook.apply_hook().unwrap() }; // via Deref to Hook
 /// // Swap the detour without re-creating the hook:
-/// unsafe { hook.set_detour(|_| DispatchResult::Passthrough).unwrap() };
+/// unsafe { hook.set_detour(|_| DispatchResult::Passthrough) };
 /// ```
 #[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct SavedRegisterHook<'a> {
@@ -178,14 +198,18 @@ impl<'a> SavedRegisterHook<'a> {
     pub(in crate::hooks) unsafe fn install(
         writer: &HookWriter<'a>,
         target: NonNull<c_void>,
+        context: usize,
         detour: Detour,
     ) -> Result<Self> {
         let detour = Box::into_raw(Box::new(detour));
         let cell = NonNull::from(Box::leak(Box::new(DetourCell {
             current: AtomicPtr::new(detour),
         })));
-        let context = [cell_entry as SaveRegsEntry as usize, cell.as_ptr() as usize];
-        match unsafe { writer.install_save_registers(target, context) } {
+        let words = HookWords {
+            context,
+            detour_cell: cell.as_ptr() as usize,
+        };
+        match unsafe { writer.install_save_registers(target, words) } {
             Ok(hook) => Ok(Self {
                 hook,
                 cell,
@@ -219,9 +243,8 @@ impl<'a> SavedRegisterHook<'a> {
     /// # Safety
     /// `dispatch` must handle the target's calling convention (as for
     /// [`HookBuilder::detour_save_registers`](crate::HookBuilder::detour_save_registers)).
-    pub unsafe fn set_dispatch(&mut self, dispatch: SavedRegsDispatch) -> Result<()> {
+    pub unsafe fn set_dispatch(&mut self, dispatch: SavedRegsDispatch) {
         self.swap(Detour::raw(dispatch));
-        Ok(())
     }
 
     /// Replace the detour with a [`Call`] detour reading calls through
@@ -237,7 +260,8 @@ impl<'a> SavedRegisterHook<'a> {
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
     {
         registers_only(&signature)?;
-        unsafe { self.set_detour(call_detour(signature, detour)) }
+        unsafe { self.set_detour(call_detour(signature, detour)) };
+        Ok(())
     }
 
     /// Replace the detour with a Rust closure, which this hook now owns.
@@ -247,12 +271,11 @@ impl<'a> SavedRegisterHook<'a> {
     /// # Safety
     /// The closure must handle the hooked function's calls (as for
     /// [`HookBuilder::detour_save_registers_fn`](crate::HookBuilder::detour_save_registers_fn)).
-    pub unsafe fn set_detour<F>(&mut self, detour: F) -> Result<()>
+    pub unsafe fn set_detour<F>(&mut self, detour: F)
     where
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
         self.swap(Detour::closure(detour));
-        Ok(())
     }
 
     /// The hook as a plain [`Hook`] running its current detour, which can
@@ -343,7 +366,8 @@ impl Hook<'static> {
     ///     int_regs: *mut u64,
     ///     sse_regs: *mut [u8; 16],
     /// ) -> DispatchResult {
-    ///     let regs = SavedRegs { int_regs, sse_regs };
+    ///     // The pointers are the ones this dispatch was called with.
+    ///     let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
     ///     // Inspect regs.read_int(0) for the first integer argument, etc.
     ///     // Return Passthrough to call the original:
     ///     DispatchResult::passthrough()

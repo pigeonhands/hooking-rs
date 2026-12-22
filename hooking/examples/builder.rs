@@ -53,7 +53,7 @@ mod example {
         int_regs: *mut u64,
         sse_regs: *mut [u8; 16],
     ) -> DispatchResult {
-        let regs = SavedRegs { int_regs, sse_regs };
+        let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
         DispatchResult::OverrideInt(regs.read_int(0).wrapping_sub(regs.read_int(1)))
     }
 

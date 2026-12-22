@@ -16,6 +16,7 @@
 //! ```
 
 mod build;
+mod context;
 mod guard;
 mod hook;
 mod kind;
@@ -47,6 +48,7 @@ pub use self::typed::{ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, With
 
 pub use self::build::builder::HookBuilder;
 pub use self::build::writer::HookWriter;
+pub use self::context::hook_context;
 pub use self::guard::{Guard, HookGuard};
 pub use self::hook::{Hook, HookData};
 pub use self::kind::{CreateHook, HookKind};

@@ -50,13 +50,12 @@ mod example {
             hook.set_detour(|d: Dispatch| {
                 DispatchResult::OverrideInt(d.regs.read_int(0) * d.regs.read_int(1))
             })
-            .unwrap()
         };
         println!("closure #2 (a * b):       add(2, 3) = {}", call());
         assert_eq!(call(), 6);
 
         // Swap to a raw passthrough dispatch (the closure is kept until the hook is dropped).
-        unsafe { hook.set_dispatch(passthrough).unwrap() };
+        unsafe { hook.set_dispatch(passthrough) };
         println!("raw passthrough:          add(2, 3) = {}", call());
         assert_eq!(call(), 5);
 

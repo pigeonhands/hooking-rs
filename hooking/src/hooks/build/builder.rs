@@ -22,6 +22,7 @@ use std::ptr::NonNull;
 use crate::error::{HookingError, Result};
 
 use crate::hooks::build::writer::HookWriter;
+use crate::hooks::context::HookWords;
 use crate::hooks::hook::Hook;
 use crate::hooks::original::OriginalSlot;
 use stubbing::module::{Module, Pattern};
@@ -122,6 +123,7 @@ pub struct HookBuilder<'t, 'w> {
     target: Target<'t>,
     writer: HookWriter<'w>,
     original: Option<&'t dyn OriginalSlot>,
+    context: usize,
 }
 
 impl std::fmt::Debug for HookBuilder<'_, '_> {
@@ -130,6 +132,7 @@ impl std::fmt::Debug for HookBuilder<'_, '_> {
             .field("target", &self.target)
             .field("writer", &self.writer)
             .field("fills_original", &self.original.is_some())
+            .field("context", &self.context)
             .finish()
     }
 }
@@ -145,6 +148,7 @@ impl<'t> HookBuilder<'t, 'static> {
             target,
             writer: HookWriter::from_static(),
             original: None,
+            context: 0,
         }
     }
 
@@ -189,6 +193,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
             target: self.target,
             writer,
             original: self.original,
+            context: self.context,
         }
     }
 
@@ -220,6 +225,61 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         }
     }
 
+    /// Give the hook a word of the caller's, which
+    /// [`hook_context`](crate::hook_context) reads back from the hook's
+    /// original function. One detour shared by many hooks can tell them
+    /// apart by it, with no lookup. Every detour kind takes it; a hook made
+    /// without one has a context of zero.
+    ///
+    /// ```
+    /// # #[cfg(target_arch = "x86_64")] {
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
+    /// use hooking::{DispatchResult, HookBuilder, hook_context};
+    ///
+    /// #[inline(never)]
+    /// extern "C" fn first(a: u64) -> u64 { std::hint::black_box(a) + 1 }
+    /// #[inline(never)]
+    /// extern "C" fn second(a: u64) -> u64 { std::hint::black_box(a) + 2 }
+    ///
+    /// // One dispatch for both hooks: each returns its own context.
+    /// extern "C" fn dispatch(
+    ///     original: NonNull<c_void>,
+    ///     _int_regs: *mut u64,
+    ///     _sse_regs: *mut [u8; 16],
+    /// ) -> DispatchResult {
+    ///     DispatchResult::OverrideInt(unsafe { hook_context(original) } as u64)
+    /// }
+    ///
+    /// let mut hooks = Vec::new();
+    /// for (target, context) in [(first as extern "C" fn(u64) -> u64, 100), (second, 200)] {
+    ///     let target = NonNull::new(target as *mut c_void).unwrap();
+    ///     let mut hook =
+    ///         unsafe { HookBuilder::at(target).context(context).detour_save_registers(dispatch) }
+    ///             .unwrap();
+    ///     unsafe { hook.apply_hook().unwrap() };
+    ///     hooks.push(hook);
+    /// }
+    /// let call = |f: extern "C" fn(u64) -> u64| std::hint::black_box(f)(0);
+    /// assert_eq!((call(first), call(second)), (100, 200));
+    /// for hook in &mut hooks {
+    ///     unsafe { hook.remove_hook().unwrap() };
+    /// }
+    /// # }
+    /// ```
+    pub fn context(self, context: usize) -> Self {
+        Self { context, ..self }
+    }
+
+    /// The words placed before the hook's original function.
+    fn words(&self) -> HookWords {
+        HookWords {
+            context: self.context,
+            ..HookWords::default()
+        }
+    }
+
     /// Fill the [`original`](Self::original) slot, if one was given.
     fn record_original(&self, original_function: NonNull<c_void>) {
         if let Some(slot) = self.original {
@@ -235,7 +295,10 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// `destination` must match its signature and calling convention.
     pub unsafe fn detour_raw(self, destination: NonNull<c_void>) -> Result<Hook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let hook = unsafe { self.writer.create(target, destination)? };
+        let hook = unsafe {
+            self.writer
+                .create_with_words(target, destination, self.words())?
+        };
         self.record_original(hook.original_function());
         Ok(hook)
     }
@@ -251,7 +314,10 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         destination: NonNull<c_void>,
     ) -> Result<crate::hooks::MiniHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let hook = unsafe { self.writer.create_mini(target, destination)? };
+        let hook = unsafe {
+            self.writer
+                .create_mini_with_words(target, destination, self.words())?
+        };
         self.record_original(hook.original_function());
         Ok(hook)
     }
@@ -269,8 +335,9 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let hook =
-            unsafe { SavedRegisterHook::install(&self.writer, target, Detour::raw(dispatch))? };
+        let hook = unsafe {
+            SavedRegisterHook::install(&self.writer, target, self.context, Detour::raw(dispatch))?
+        };
         self.record_original(hook.original_function());
         Ok(hook)
     }
@@ -287,8 +354,9 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
         let target = unsafe { self.target.resolve()? };
-        let hook =
-            unsafe { SavedRegisterHook::install(&self.writer, target, Detour::closure(detour))? };
+        let hook = unsafe {
+            SavedRegisterHook::install(&self.writer, target, self.context, Detour::closure(detour))?
+        };
         self.record_original(hook.original_function());
         Ok(hook)
     }

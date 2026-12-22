@@ -8,8 +8,9 @@ use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
-use stubbing::stub::{Ptr, Stub};
+use stubbing::stub::Stub;
 
+use crate::hooks::context::{HookWords, original_after_words};
 use crate::hooks::hook::{Hook, HookCode, HookData};
 #[cfg(target_arch = "x86_64")]
 use crate::hooks::save_registers::save_registers_trampoline;
@@ -94,18 +95,17 @@ impl<'a> HookWriter<'a> {
         }
     }
 
-    /// Installs a save-registers hook on an already-resolved `target`, baking in
-    /// the per-hook `[entry_fn, data]` context the dispatch shim reads at
-    /// `original - 16`. Shared by the raw and closure-based constructors.
+    /// Places a save-registers hook's code on `target`: a trampoline into
+    /// the register-saving entry, with `words` before the original.
     #[cfg(target_arch = "x86_64")]
     pub(in crate::hooks) unsafe fn install_save_registers(
         &self,
         target: NonNull<c_void>,
-        context: [usize; 2],
+        words: HookWords,
     ) -> Result<Hook<'a>> {
         let destination = NonNull::new(save_registers_trampoline as *mut c_void)
             .expect("function pointer is not null");
-        let data = unsafe { self.write_hook_table_ctx(target, destination, Some(context))? };
+        let data = unsafe { self.write_hook_table_with_words(target, destination, words)? };
         Ok(Hook::new(data, self.patcher))
     }
 
@@ -136,34 +136,38 @@ impl<'a> HookWriter<'a> {
         target: NonNull<c_void>,
         destination: NonNull<c_void>,
     ) -> Result<HookData<'a>> {
-        unsafe { self.write_hook_table_ctx(target, destination, None) }
+        unsafe { self.write_hook_table_with_words(target, destination, HookWords::default()) }
     }
 
-    /// Like [`write_hook_table`](Self::write_hook_table), but bakes an optional
-    /// per-hook context (entry-fn + data pointers) in just before the relocated
-    /// original, reachable from a save-registers dispatch at `original - 16`.
-    unsafe fn write_hook_table_ctx(
+    /// As [`create`](Self::create), with `words` before the original.
+    pub(in crate::hooks) unsafe fn create_with_words(
         &self,
         target: NonNull<c_void>,
         destination: NonNull<c_void>,
-        context: Option<[usize; 2]>,
+        words: HookWords,
+    ) -> Result<Hook<'a>> {
+        let data = unsafe { self.write_hook_table_with_words(target, destination, words)? };
+        Ok(Hook::new(data, self.patcher))
+    }
+
+    /// As [`write_hook_table`](Self::write_hook_table), with `words` before
+    /// the original.
+    unsafe fn write_hook_table_with_words(
+        &self,
+        target: NonNull<c_void>,
+        destination: NonNull<c_void>,
+        words: HookWords,
     ) -> Result<HookData<'a>> {
         let target_address = target.as_ptr() as usize;
         let target_code = unsafe { decodable_code(target) };
         let destination = destination.as_ptr() as usize;
 
-        // trampoline | [context: entry, data] | original | address of original
+        // trampoline | words | original | address of original
         //
-        // A save-registers dispatch reads the context just before the
-        // relocated original (`original - 16`), and the trampoline reads the
-        // original's address from the last slot.
+        // The trampoline reads the original's address from the last slot.
         let mut stub = Stub::<HostArch, HookingError>::new().near_ptr(target.cast());
         let trampoline = stub.code_part();
-        if let Some([entry_fn, data]) = context {
-            stub.data(Ptr(entry_fn as u64));
-            stub.data(Ptr(data as u64));
-        }
-        let original = stub.code_part();
+        let original = original_after_words(&mut stub, words);
         let original_slot = stub.pointer_to(original);
 
         stub.define_portable(trampoline, move |a| {

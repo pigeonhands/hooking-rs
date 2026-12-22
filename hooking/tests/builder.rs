@@ -233,7 +233,7 @@ mod save_registers {
         int_regs: *mut u64,
         sse_regs: *mut [u8; 16],
     ) -> DispatchResult {
-        let regs = SavedRegs { int_regs, sse_regs };
+        let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
         regs.write_int(0, regs.read_int(0) + 10);
         DispatchResult::passthrough()
     }

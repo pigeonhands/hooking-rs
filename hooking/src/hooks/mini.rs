@@ -19,6 +19,7 @@ use std::ptr::NonNull;
 use super::HookWriter;
 use super::build::builder::HookBuilder;
 use super::build::writer::decodable_code;
+use super::context::{HookWords, original_after_words};
 use super::original::function_pointer;
 use crate::asm;
 use crate::error::{HookingError, Result};
@@ -186,16 +187,27 @@ impl<'a> HookWriter<'a> {
         target: NonNull<c_void>,
         destination: NonNull<c_void>,
     ) -> Result<MiniHook<'a>> {
+        unsafe { self.create_mini_with_words(target, destination, HookWords::default()) }
+    }
+
+    /// As [`create_mini`](Self::create_mini), with `words` before the
+    /// original.
+    pub(in crate::hooks) unsafe fn create_mini_with_words(
+        &self,
+        target: NonNull<c_void>,
+        destination: NonNull<c_void>,
+        words: HookWords,
+    ) -> Result<MiniHook<'a>> {
         let target_address = target.as_ptr() as usize;
         let target_code = unsafe { decodable_code(target) };
         let destination = destination.as_ptr() as usize;
         let near = in_near_range(target_address, destination);
 
         // [thunk jumping on to the destination, when the patch can't reach
-        // it] | relocated original
+        // it] | words | relocated original
         let mut stub = Stub::<HostArch, HookingError>::new().near_ptr(target.cast());
         let thunk = (!near).then(|| stub.code_part());
-        let original = stub.code_part();
+        let original = original_after_words(&mut stub, words);
         if let Some(thunk) = thunk {
             // A jump laid out like the patch: never padded, and the thunk
             // starts the stub.

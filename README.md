@@ -229,7 +229,7 @@ slot N of whichever set matches its type.
 
 ```rust
 extern "C" fn dispatch(original: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult {
-    let regs = SavedRegs { int_regs, sse_regs };
+    let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
     match regs.read_int(0) {
         // Return a value of our own, without calling the original.
         0 => DispatchResult::override_float(-1.0),

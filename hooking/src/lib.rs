@@ -282,7 +282,7 @@ pub use error::{HookingError, Result};
 pub use hooks::{
     BatchChange, CreateHook, Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter,
     MiniHook, Original, OriginalSlot, SlotHook, apply_all, apply_batch, detour_mini,
-    detour_mini_by_name, detour_raw, detour_raw_by_name, remove_all, remove_batch,
+    detour_mini_by_name, detour_raw, detour_raw_by_name, hook_context, remove_all, remove_batch,
 };
 
 #[cfg(target_arch = "x86_64")]
@@ -309,11 +309,25 @@ pub(crate) const ORIGINAL_FN_CHECKSUM_MAGIC: u64 = 0xDEADBEEFCAFEBABE;
 
 /// The original function of the hook currently running, which its trampoline
 /// passes in r10, with a checksum of it in r11. Returns `None` when not
-/// called from a hook.
+/// called from a hook, or when either register has been overwritten since.
 ///
-/// It must be called at the very start of the hook, before anything else
-/// uses those registers. Only x86_64 has registers to spare for this; on any
-/// architecture, [`Hook::original_function`] gives a hook's original function.
+/// It must be the first thing the detour does, and even then the registers
+/// only survive when the detour's own entry code leaves them alone. They are
+/// scratch registers, so the compiler may use them before the body runs:
+///
+/// - a detour whose stack frame is a page or more gets a stack probe, which
+///   uses r11 (and on Windows calls `__chkstk`, which uses r10 and r11);
+/// - a detour reached through a lazily bound import stub runs the dynamic
+///   linker's resolver first, which uses r11.
+///
+/// The checksum turns either into `None` instead of a wrong address, so
+/// handle `None`, and keep such a detour a small function that reads the
+/// original and calls on into the real work. Where the detour is only used
+/// for one hook, an [`Original`] `static` has none of these limits; so do a
+/// save-registers or typed detour, which are handed the original.
+///
+/// Only x86_64 has registers to spare for this; on any architecture,
+/// [`Hook::original_function`] gives a hook's original function.
 #[cfg(target_arch = "x86_64")]
 pub fn original_function_ptr() -> Option<core::ptr::NonNull<core::ffi::c_void>> {
     let mut orig_addr: *mut core::ffi::c_void = core::ptr::null_mut();
@@ -333,9 +347,10 @@ pub fn original_function_ptr() -> Option<core::ptr::NonNull<core::ffi::c_void>> 
 /// Inside a detour, gets a callable pointer to the original (unhooked) function,
 /// transmuted to `$fn_type`.
 ///
-/// Must be the very first thing the detour does: it reads [`original_function_ptr`],
-/// which recovers the address from the trampoline's `r10`/`r11` before anything
-/// else clobbers them. Panics if used outside a running hook.
+/// Must be the very first thing the detour does: it reads
+/// [`original_function_ptr`], and panics where that returns `None`: outside a
+/// running hook, or in a detour whose entry code overwrote r10 or r11 (see
+/// there for which do). An [`Original`] `static` has neither limit.
 ///
 /// ```ignore
 /// let original = original!(extern "C" fn(*const c_char) -> i32);

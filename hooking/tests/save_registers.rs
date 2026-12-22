@@ -314,7 +314,7 @@ extern "C" fn mixed_dispatch(
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
-    let regs = hooking::SavedRegs { int_regs, sse_regs };
+    let regs = unsafe { hooking::SavedRegs::from_raw(int_regs, sse_regs) };
     let c = regs.read_int(mixed_slots::C_INT);
     SEEN[0].store(regs.read_int(mixed_slots::A_INT), Ordering::Relaxed);
     SEEN[1].store(
@@ -424,7 +424,6 @@ fn releasing_a_closure_hook_frees_its_detours_and_code() {
             let _ = &held;
             DispatchResult::OverrideInt(1)
         })
-        .unwrap()
     };
     assert_eq!(call(1), 1);
     assert_eq!(
@@ -556,10 +555,7 @@ fn detours_swap_while_the_function_is_called() {
         .collect();
     for round in 0..200u64 {
         let value = if round % 2 == 0 { 2_000 } else { 1_000 };
-        unsafe {
-            hook.set_detour(move |_| DispatchResult::OverrideInt(value))
-                .unwrap()
-        };
+        unsafe { hook.set_detour(move |_| DispatchResult::OverrideInt(value)) };
     }
     unsafe { hook.remove_hook().unwrap() };
     std::thread::sleep(std::time::Duration::from_millis(20));

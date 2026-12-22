@@ -14,7 +14,8 @@
 //!     int_regs: *mut u64,
 //!     sse_regs: *mut [u8; 16],
 //! ) -> DispatchResult {
-//!     let regs = SavedRegs { int_regs, sse_regs };
+//!     // The pointers are the ones this dispatch was called with.
+//!     let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
 //!     DispatchResult::OverrideInt(regs.read_int(0) + 1) // return arg0 + 1
 //! }
 //!
@@ -44,25 +45,8 @@ use self::abi::call_original_trampoline;
 pub(in crate::hooks) use self::abi::save_registers_trampoline;
 pub use self::abi::{INT_ARG_REGS, SSE_ARG_REGS};
 pub(in crate::hooks) use self::hook::Detour;
+use self::hook::save_registers_dispatch_shim;
 pub use self::hook::{Dispatch, SavedRegisterHook};
-
-/// A per-hook save-registers entry. The fixed dispatch shim reads it, together
-/// with a data pointer, from the hook's own context (placed just before the
-/// original stub) and calls it — so each hook carries its own dispatch instead
-/// of sharing one global function. `data` is the entry's to interpret.
-pub(in crate::hooks) type SaveRegsEntry =
-    extern "C" fn(NonNull<c_void>, *mut u64, *mut [u8; 16], *mut c_void) -> DispatchResult;
-
-/// Entry adapter for a raw [`SavedRegsDispatch`]: `data` is the dispatch pointer.
-pub(in crate::hooks) extern "C" fn raw_entry(
-    original: NonNull<c_void>,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-    data: *mut c_void,
-) -> DispatchResult {
-    let dispatch: SavedRegsDispatch = unsafe { std::mem::transmute(data) };
-    dispatch(original, int_regs, sse_regs)
-}
 
 /// The function signature the naked trampoline calls. The consumer
 /// provides this — hooking-rs only provides the trampoline that saves
@@ -99,26 +83,49 @@ pub type SavedRegsDispatch = extern "C" fn(
 /// Arguments passed on the stack aren't saved.
 ///
 /// ```
-/// # use hooking::hooks::SavedRegs;
-/// # let mut ints = [0u64; 6];
-/// # let mut sses = [[0u8; 16]; 8];
-/// let regs = SavedRegs { int_regs: ints.as_mut_ptr(), sse_regs: sses.as_mut_ptr() };
-/// // Read the first integer argument:
-/// let first_arg = regs.read_int(0);
-/// // Write a modified value back:
+/// use hooking::hooks::{INT_ARG_REGS, SSE_ARG_REGS, SavedRegs};
+///
+/// let mut ints = [0u64; INT_ARG_REGS];
+/// let mut sses = [[0u8; 16]; SSE_ARG_REGS];
+/// // Both arrays are as long as the accessors may index, and outlive `regs`.
+/// let regs = unsafe { SavedRegs::from_raw(ints.as_mut_ptr(), sses.as_mut_ptr()) };
+/// // Write an integer argument, and read it back:
 /// regs.write_int(0, 42);
+/// assert_eq!(regs.read_int(0), 42);
 /// // Read a float from xmm0:
-/// let f = regs.read_f64(0);
+/// assert_eq!(regs.read_f64(0), 0.0);
 /// ```
+#[derive(Debug)]
 pub struct SavedRegs {
-    /// Pointer to the saved integer argument registers, in the order listed on
-    /// [`SavedRegs`].
-    pub int_regs: *mut u64,
-    /// Pointer to the saved SSE argument registers, 16 bytes each.
-    pub sse_regs: *mut [u8; 16],
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
 }
 
 impl SavedRegs {
+    /// The saved registers at `int_regs` and `sse_regs`, as a
+    /// [`SavedRegsDispatch`] is given them.
+    ///
+    /// # Safety
+    /// `int_regs` must point to [`INT_ARG_REGS`] `u64`s and `sse_regs` to
+    /// [`SSE_ARG_REGS`] 16-byte slots, both valid for reads and writes for
+    /// as long as the returned value is used, and not read or written
+    /// through anything else meanwhile.
+    pub unsafe fn from_raw(int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> Self {
+        Self { int_regs, sse_regs }
+    }
+
+    /// The saved integer argument registers, [`INT_ARG_REGS`] of them, in
+    /// the order listed on [`SavedRegs`].
+    pub fn int_regs(&self) -> *mut u64 {
+        self.int_regs
+    }
+
+    /// The saved SSE argument registers, [`SSE_ARG_REGS`] of them, 16 bytes
+    /// each.
+    pub fn sse_regs(&self) -> *mut [u8; 16] {
+        self.sse_regs
+    }
+
     /// Read integer argument register `index`, in the order listed on
     /// [`SavedRegs`].
     pub fn read_int(&self, index: u8) -> u64 {
@@ -216,35 +223,6 @@ impl DispatchResult {
     pub const fn override_float(val: f64) -> Self {
         Self::OverrideFloat(val)
     }
-}
-
-/// Shim called from the naked trampoline. Reads the real dispatch fn
-/// from the atomic and forwards the call. Any panic is caught so it
-/// cannot unwind through the naked trampoline (which has no unwind
-/// info and would abort the process).
-extern "C" fn save_registers_dispatch_shim(
-    original: NonNull<c_void>,
-    int_regs: *mut u64,
-    sse_regs: *mut [u8; 16],
-) -> DispatchResult {
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // Each hook carries its own dispatch: the (entry-fn, data) context sits
-        // immediately before its original stub, so read it at `original - 16`.
-        // The context is baked right after the (variable-length) trampoline, so
-        // it isn't necessarily 8-aligned — read it unaligned.
-        let ctx = original
-            .as_ptr()
-            .cast::<u8>()
-            .wrapping_sub(2 * std::mem::size_of::<usize>())
-            .cast::<[usize; 2]>();
-        let [entry_fn, data] = unsafe { std::ptr::read_unaligned(ctx) };
-        if entry_fn == 0 {
-            return DispatchResult::passthrough();
-        }
-        let entry: SaveRegsEntry = unsafe { std::mem::transmute(entry_fn) };
-        entry(original, int_regs, sse_regs, data as *mut c_void)
-    }));
-    outcome.unwrap_or(DispatchResult::passthrough())
 }
 
 /// The return value of [`call_with_saved_regs`]: both possible return

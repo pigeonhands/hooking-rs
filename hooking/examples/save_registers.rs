@@ -41,7 +41,7 @@ mod example {
         int_regs: *mut u64,
         sse_regs: *mut [u8; 16],
     ) -> DispatchResult {
-        let regs = SavedRegs { int_regs, sse_regs };
+        let regs = unsafe { SavedRegs::from_raw(int_regs, sse_regs) };
         let x = regs.read_int(0);
         let factor = regs.read_f64(FACTOR_SSE);
         println!("  dispatch: scale({x}, {factor})");
