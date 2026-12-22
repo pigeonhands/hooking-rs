@@ -37,7 +37,8 @@
 //!   [`HookGuard`] that removes it when dropped.
 //! - **Transactions** — [`apply_all`] / [`remove_all`] apply or remove
 //!   several hooks with the process's other threads stopped, rolling back
-//!   on failure.
+//!   on failure; [`apply_batch`] / [`remove_batch`] do it without stopping
+//!   them.
 //! - **Pointer-slot hooks** — [`SlotHook`] swaps a function pointer (an
 //!   import's GOT / IAT entry, a vtable entry, or any other slot) with one
 //!   atomic store, instead of patching the function.
@@ -256,9 +257,9 @@ cfg_select! {
 
 pub use error::{HookingError, Result};
 pub use hooks::{
-    Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook, MiniHookData,
-    Original, OriginalSlot, PlacedCode, SlotHook, apply_all, detour_raw, detour_raw_by_name,
-    mini_detour, mini_detour_by_name, remove_all,
+    BatchChange, Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook,
+    MiniHookData, Original, OriginalSlot, PlacedCode, SlotHook, apply_all, apply_batch, detour_raw,
+    detour_raw_by_name, mini_detour, mini_detour_by_name, remove_all, remove_batch,
 };
 
 #[cfg(target_arch = "x86_64")]

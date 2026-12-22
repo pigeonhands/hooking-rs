@@ -333,12 +333,14 @@ impl HookKind for NativeHook<'_> {
     unsafe fn remove_hook(&mut self) -> Result<()> {
         unsafe { self.hook.remove_hook() }
     }
+
+    fn batch_change(&mut self) -> crate::hooks::BatchChange<'_> {
+        self.hook.batch_change()
+    }
 }
 
 fn needs_signature() -> HookingError {
-    HookingError::Native(native::Error::InvalidSignature(
-        "a native hook is made from a signature: use HookBuilder::native".into(),
-    ))
+    HookingError::NeedsSignature
 }
 
 impl<'w> HookBuilder<'_, 'w> {

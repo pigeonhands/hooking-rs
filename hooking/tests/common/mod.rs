@@ -1,3 +1,6 @@
+// Not every test binary uses every helper.
+#![allow(dead_code)]
+
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -79,9 +82,25 @@ pub fn hook<'a>(writer: &HookWriter<'a>, hookable: &Hookable) -> hooking::Hook<'
     hook
 }
 
+/// Hook a function with its detour, with no trampoline.
+pub fn mini_hook<'a>(writer: &HookWriter<'a>, hookable: &Hookable) -> hooking::MiniHook<'a> {
+    let function = NonNull::new(hookable.function as *mut c_void).unwrap();
+    let detour = NonNull::new(hookable.detour as *mut c_void).unwrap();
+    let hook = unsafe { writer.create_mini_hook(function, detour).unwrap() };
+
+    let original = hook.original_function().as_ptr() as usize;
+    hookable.original.store(original, Ordering::Release);
+    hook
+}
+
 /// Run `f` with a writer for every arena and patcher, one after another.
 pub fn for_each_writer(mut f: impl FnMut(&HookWriter)) {
-    let arenas: [&dyn CodeArena; 2] = [&DualMappedArena::new(), &SealedArena::new()];
+    // Leaked: a thread that called a hooked function may still be in the
+    // hook's code after the hook is removed.
+    let arenas: [&'static dyn CodeArena; 2] = [
+        Box::leak(Box::new(DualMappedArena::new())),
+        Box::leak(Box::new(SealedArena::new())),
+    ];
 
     let protect = ProtectPatcher::new();
     #[cfg(target_os = "linux")]

@@ -51,7 +51,7 @@ pub use self::native_hook::{
 };
 pub use self::original::{Original, OriginalSlot};
 pub use self::slot::SlotHook;
-pub use self::transaction::{apply_all, remove_all};
+pub use self::transaction::{BatchChange, apply_all, apply_batch, remove_all, remove_batch};
 
 /// The address of `symbol`, in the module `module` names or in any loaded
 /// module.

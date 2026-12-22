@@ -3,11 +3,8 @@
 
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicPtr, Ordering};
 
-use stubbing::mem::{ProtectGuard, Protection};
 use stubbing::module::{Module, ModuleInfo};
-use stubbing::os::{Host, Os};
 
 use crate::error::{HookingError, Result};
 
@@ -95,11 +92,12 @@ impl SlotHook {
     ) -> Result<Self> {
         let importing = match importing_module {
             Some(name) => Module::find(super::module_name(name)?)?.info()?,
-            None => main_program()?,
+            None => ModuleInfo::main_program()?,
         };
         let imported_from = imported_from.map(super::module_name).transpose()?;
         let symbol = super::module_name(symbol)?;
-        let slot = importing.import_slot(imported_from, symbol)?;
+        // `importing` describes a module that is loaded now.
+        let slot = unsafe { importing.import_slot(imported_from, symbol)? };
         unsafe { Self::create(slot, destination) }
     }
 
@@ -165,7 +163,7 @@ impl SlotHook {
     /// the hook is applied.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
         if !self.applied {
-            unsafe { exchange(self.slot, self.original, self.destination)? };
+            unsafe { self.exchange(self.original, self.destination)? };
             self.applied = true;
         }
         Ok(())
@@ -178,57 +176,36 @@ impl SlotHook {
     /// The slot must still be mapped.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
         if self.applied {
-            unsafe { exchange(self.slot, self.destination, self.original)? };
+            unsafe { self.exchange(self.destination, self.original)? };
             self.applied = false;
         }
         Ok(())
     }
-}
 
-/// The module the process was started from.
-fn main_program() -> Result<ModuleInfo> {
-    let mut loaded = Module::list_loaded()?;
-    if loaded.is_empty() {
-        return Err(stubbing::mem::MemoryError::CantFindModule("the main program".into()).into());
-    }
-    Ok(loaded.swap_remove(0))
-}
-
-/// Swap `slot` from `expected` to `new` with one atomic store, making its
-/// page writable meanwhile if it isn't.
-///
-/// # Safety
-/// `slot` must be a mapped, aligned pointer.
-unsafe fn exchange(
-    slot: NonNull<*const c_void>,
-    expected: NonNull<c_void>,
-    new: NonNull<c_void>,
-) -> Result<()> {
-    let start = slot.cast::<u8>();
-    let len = size_of::<*const c_void>();
-    let writable = match Host::query_protection(start)? {
-        Protection::ReadWrite | Protection::ReadWriteExecute => None,
-        Protection::ReadExecute => Some(Protection::ReadWriteExecute),
-        Protection::Read | Protection::NoAccess | Protection::Native(_) => {
-            Some(Protection::ReadWrite)
+    /// The hook's pointer swap, for a batch to make with others.
+    pub(in crate::hooks) fn batch_change(&mut self) -> super::BatchChange<'_> {
+        // The slot is mapped while the hook exists, and holds a pointer.
+        unsafe {
+            super::BatchChange::pointer(
+                self.slot,
+                self.original,
+                self.destination,
+                &mut self.applied,
+            )
         }
-    };
-    let _guard = match writable {
-        Some(protection) => Some(unsafe { ProtectGuard::new(start, len, protection)? }),
-        None => None,
-    };
-    let atomic = unsafe { AtomicPtr::from_ptr(slot.as_ptr().cast::<*mut c_void>()) };
-    atomic
-        .compare_exchange(
-            expected.as_ptr(),
-            new.as_ptr(),
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        )
-        .map(drop)
-        .map_err(|found| HookingError::SlotChanged {
-            slot: slot.as_ptr() as usize,
+    }
+
+    /// Swap the slot from `expected` to `new`.
+    ///
+    /// # Safety
+    /// The slot must still be mapped.
+    unsafe fn exchange(&self, expected: NonNull<c_void>, new: NonNull<c_void>) -> Result<()> {
+        let swapped =
+            unsafe { stubbing::mem::exchange_pointer(self.slot, expected.as_ptr(), new.as_ptr())? };
+        swapped.map_err(|found| HookingError::SlotChanged {
+            slot: self.slot.as_ptr() as usize,
             expected: expected.as_ptr() as usize,
             found: found as usize,
         })
+    }
 }

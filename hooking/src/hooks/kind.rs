@@ -3,7 +3,7 @@
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
-use super::{Hook, MiniHook, SlotHook};
+use super::{BatchChange, Hook, MiniHook, SlotHook};
 use crate::error::Result;
 
 /// Operations shared by every kind of hook, so code can work with any of
@@ -69,6 +69,14 @@ pub trait HookKind {
     /// The target's patched bytes must not have been changed by anything
     /// else since the hook was applied.
     unsafe fn remove_hook(&mut self) -> Result<()>;
+
+    /// What applying or removing the hook changes, for
+    /// [`apply_all`](crate::apply_all) and the other batches to write
+    /// together with the other hooks' changes. A hook that doesn't say is
+    /// applied and removed on its own.
+    fn batch_change(&mut self) -> BatchChange<'_> {
+        BatchChange::separate()
+    }
 }
 
 // The default arena and patcher are static, so the hooks they create can be
@@ -105,6 +113,10 @@ impl HookKind for Hook<'_> {
     unsafe fn remove_hook(&mut self) -> Result<()> {
         unsafe { Hook::remove_hook(self) }
     }
+
+    fn batch_change(&mut self) -> BatchChange<'_> {
+        Hook::batch_change(self)
+    }
 }
 
 impl HookKind for MiniHook<'_> {
@@ -138,6 +150,10 @@ impl HookKind for MiniHook<'_> {
 
     unsafe fn remove_hook(&mut self) -> Result<()> {
         unsafe { MiniHook::remove_hook(self) }
+    }
+
+    fn batch_change(&mut self) -> BatchChange<'_> {
+        MiniHook::batch_change(self)
     }
 }
 
@@ -188,6 +204,10 @@ impl HookKind for super::SavedRegisterHook<'_> {
 
     unsafe fn remove_hook(&mut self) -> Result<()> {
         unsafe { Hook::remove_hook(self) }
+    }
+
+    fn batch_change(&mut self) -> BatchChange<'_> {
+        Hook::batch_change(self)
     }
 }
 
@@ -247,5 +267,9 @@ impl HookKind for SlotHook {
 
     unsafe fn remove_hook(&mut self) -> Result<()> {
         unsafe { SlotHook::remove_hook(self) }
+    }
+
+    fn batch_change(&mut self) -> BatchChange<'_> {
+        SlotHook::batch_change(self)
     }
 }

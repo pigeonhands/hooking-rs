@@ -138,6 +138,11 @@ impl<'a> MiniHook<'a> {
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
         Ok(unsafe { self.patch.remove() }?)
     }
+
+    /// The hook's patch, for a batch to apply or remove with others.
+    pub(in crate::hooks) fn batch_change(&mut self) -> super::BatchChange<'_> {
+        super::BatchChange::patch(&mut self.patch)
+    }
 }
 
 impl<'a> HookWriter<'a> {

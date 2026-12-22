@@ -71,6 +71,33 @@ pub enum HookingError {
         attempts: u32,
     },
 
+    /// [`apply_all`](crate::apply_all) couldn't stop every other thread (on
+    /// Linux, a thread that blocks the suspending signal keeps running), so
+    /// one may be running the code a hook overwrites.
+    #[error("{count} threads could not be stopped")]
+    ThreadsNotStopped {
+        /// How many threads kept running.
+        count: usize,
+    },
+
+    /// [`apply_all`](crate::apply_all) was given a hook whose patch
+    /// replaces a `call`: a thread inside the called function would return
+    /// into the middle of the patch, and stopping the threads can't show
+    /// that.
+    #[error("the code a hook overwrites at {target:#x} has a call that returns into it")]
+    CallInPatchedCode {
+        /// The hooked function.
+        target: usize,
+    },
+
+    /// The code a hook patches no longer holds what the hook expects
+    /// (something else has written there), so it was left alone.
+    #[error("the code at {address:#x} was changed by something else")]
+    PatchChanged {
+        /// The patched address.
+        address: usize,
+    },
+
     /// A [`SlotHook`](crate::SlotHook)'s slot no longer held the pointer it
     /// expected (something else wrote it), so it was left alone.
     #[error("slot {slot:#x} holds {found:#x}, not {expected:#x}")]
@@ -99,6 +126,13 @@ pub enum HookingError {
     /// failure is a [`MemoryError`](Self::MemoryError) instead).
     #[error(transparent)]
     Stubbing(stubbing::Error),
+
+    /// A native hook was asked for without the signature it is made from:
+    /// use [`HookBuilder::native`](crate::HookBuilder::native).
+    #[cfg(feature = "native")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "native")))]
+    #[error("a native hook is made from a signature: use HookBuilder::native")]
+    NeedsSignature,
 
     /// Building a native hook's callback or original from its signature
     /// failed.

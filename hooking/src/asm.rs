@@ -21,7 +21,7 @@ pub(crate) const MAX_PATCH_LEN: usize = patch::max_jump_len();
 /// The jump written over the start of the hooked function. It is kept as
 /// short as possible, as every byte of it overwrites the target.
 pub(crate) fn patch(ip: usize, trampoline: usize) -> Result<Vec<u8>> {
-    patch::jump(ip as u64, trampoline as u64)
+    patch::jump(ip, trampoline)
 }
 
 /// Emit a jump to `destination_fn` that first passes it the original
