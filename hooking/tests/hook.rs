@@ -261,3 +261,47 @@ mod detour_raw {
         assert_eq!(unsafe { labs(-5) }, 5);
     }
 }
+
+mod stacked {
+    use super::common::{call, hook};
+    use hooking::error::HookingError;
+
+    crate::hookable_functions!(target = 7);
+    crate::hookable_functions!(second = 8);
+
+    /// A second hook applied over the first changes the bytes the first
+    /// wrote. Removing the first then fails, and both hooks keep working.
+    #[test]
+    fn removing_a_hook_under_another_is_refused() {
+        let writer = hooking::HookWriter::from_static();
+        let unhooked = call(target::function, 3, 10);
+
+        let mut first = hook(&writer, &target::HOOKABLE);
+        unsafe { first.apply_hook().unwrap() };
+        assert_eq!(call(target::function, 3, 10), unhooked + 1);
+
+        // The second hook's detour calls the first's, through the first's patch.
+        let over_first = super::common::Hookable {
+            function: target::function,
+            detour: second::HOOKABLE.detour,
+            original: second::HOOKABLE.original,
+        };
+        let mut second = hook(&writer, &over_first);
+        unsafe { second.apply_hook().unwrap() };
+        assert_eq!(call(target::function, 3, 10), unhooked + 2);
+
+        let refused = unsafe { first.remove_hook() };
+        assert!(
+            matches!(refused, Err(HookingError::PatchChanged { address })
+                if address == target::function as *const () as usize),
+            "{refused:?}"
+        );
+        assert!(first.is_applied() && second.is_applied());
+        assert_eq!(call(target::function, 3, 10), unhooked + 2);
+
+        unsafe { second.remove_hook().unwrap() };
+        assert_eq!(call(target::function, 3, 10), unhooked + 1);
+        unsafe { first.remove_hook().unwrap() };
+        assert_eq!(call(target::function, 3, 10), unhooked);
+    }
+}

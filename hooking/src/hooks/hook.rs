@@ -187,14 +187,19 @@ impl<'a> Hook<'a> {
         Ok(unsafe { self.patch.apply() }?)
     }
 
-    /// Restore the target's original instructions. Does nothing if the hook
-    /// isn't applied.
+    /// Restore the target's original bytes. Does nothing if the hook isn't
+    /// applied.
+    ///
+    /// Fails with [`HookingError::PatchChanged`](crate::error::HookingError::PatchChanged),
+    /// leaving the target and the hook as they are, if the target no longer
+    /// holds the bytes this hook wrote: something else patched it since,
+    /// such as a second hook applied over this one. Remove that one first.
     ///
     /// # Safety
-    /// The target's patched bytes must not have been changed by anything
-    /// else since the hook was applied.
+    /// The target must still be mapped, and nothing else may write to its
+    /// patched bytes during the call.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
-        Ok(unsafe { self.patch.remove() }?)
+        Ok(unsafe { self.patch.remove_checked() }?)
     }
 
     /// The hook's patch, for a batch to apply or remove with others.
