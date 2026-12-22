@@ -17,7 +17,7 @@ macros = ["dep:hooking_macros", "dep:ctor"]
 # start from `hooking::reflect::roots()`. Also reflects stubbing's types.
 reflect = ["dep:facet", "stubbing/reflect"]
 # Native hooks: a detour for any signature the `native` crate describes (stack
-# arguments, structs by value, x86 conventions), via `HookBuilder::native`.
+# arguments, structs by value, x86 conventions), via `HookBuilder::detour_native`.
 native = ["native/stubs"]
 
 [package.metadata.docs.rs]

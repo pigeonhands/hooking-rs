@@ -1,5 +1,5 @@
 //! Hook a function with a **closure** detour, then **swap the detour** while the
-//! hook is live — using `HookBuilder::save_registers_fn` and the returned
+//! hook is live — using `HookBuilder::detour_save_registers_fn` and the returned
 //! `SavedRegisterHook`'s `set_detour` / `set_dispatch`.
 
 // Hooks that pass the original in registers, and save-registers hooks,

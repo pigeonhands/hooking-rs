@@ -1,13 +1,14 @@
 //! `HookBuilder`'s fluent terminals, on local functions:
 //!
-//! - [`detour`](hooking::HookBuilder::detour): a plain, same-signature detour
-//!   that calls the original.
-//! - [`save_registers`](hooking::HookBuilder::save_registers): a raw,
-//!   signature-agnostic dispatch.
-//! - [`save_registers_fn`](hooking::HookBuilder::save_registers_fn): a closure.
+//! - [`detour_raw`](hooking::HookBuilder::detour_raw): a plain,
+//!   same-signature detour that calls the original.
+//! - [`detour_save_registers`](hooking::HookBuilder::detour_save_registers):
+//!   a raw, signature-agnostic dispatch.
+//! - [`detour_save_registers_fn`](hooking::HookBuilder::detour_save_registers_fn):
+//!   a closure.
 //!
-//! Pick the target with `at` (an address) or `by_name` / `in_module` (an
-//! exported symbol); `mini` installs a trampoline-less hook instead.
+//! Pick the target with `at` (an address) or `symbol` (an exported symbol);
+//! `detour_mini` makes a trampoline-less hook instead.
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.

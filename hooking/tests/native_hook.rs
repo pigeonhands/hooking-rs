@@ -1,5 +1,5 @@
-//! Native-backed detours (`HookBuilder::native`, `native_raw`,
-//! `native_typed`, `hooking::native_detour`): signatures the save-registers
+//! Native-backed detours (`HookBuilder::detour_native`, `detour_native_raw`,
+//! `detour_native_typed`, `hooking::detour_native_typed`): signatures the save-registers
 //! layer can't hook — stack arguments, structs by value, structs returned
 //! through a hidden pointer, and x86's conventions.
 #![cfg(feature = "native")]

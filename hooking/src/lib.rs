@@ -44,8 +44,15 @@
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
 //!   ([`at`](HookBuilder::at), [`symbol`](HookBuilder::symbol),
 //!   [`pattern`](HookBuilder::pattern) for a byte-pattern match in a module,
-//!   or [`at_offset`](HookBuilder::at_offset)), optionally an
+//!   or [`at_offset`](HookBuilder::at_offset)), step on from it
+//!   ([`offset`](HookBuilder::offset),
+//!   [`follow_rel32`](HookBuilder::follow_rel32), as from a call site to the
+//!   function called), optionally name an
 //!   [`original`](HookBuilder::original) slot to fill, then a detour.
+//! - **A context word per hook** — [`HookBuilder::context`] stores a word in
+//!   the hook, which a detour shared between hooks reads back with
+//!   [`hook_context`] from the original function it was given. It takes the
+//!   place of a table from function to state.
 //! - **Signature-aware hooks** (x86-64) —
 //!   [`HookBuilder::detour_save_registers_call`] takes a [`Signature`] (each
 //!   argument's [`ArgClass`] and the [`ReturnClass`]), which places every
@@ -70,6 +77,15 @@
 //!   [`HookBuilder::detour_save_registers`]) or a Rust closure
 //!   ([`HookBuilder::detour_save_registers_fn`]). Each hook carries its own
 //!   dispatch — no global state.
+//! - **Either calling convention** (x86-64) — the hooks that save registers
+//!   save those of the hooked function's [`RegisterConvention`], the host's
+//!   unless [`HookBuilder::register_convention`] names the other. Both are
+//!   built on every host, so a Linux process can hook Windows x64 code
+//!   loaded into it, and the reverse.
+//! - **Arenas and patchers** — a [`HookWriter`] chooses where hook code
+//!   lives and how targets are patched. [`HookWriter::in_place`] patches
+//!   targets whose pages must stay the mapping they are, such as code a JIT
+//!   runtime allocated.
 //!
 //! Every hook kind implements [`HookKind`] (apply, remove, the original
 //! function); the kinds made from a target and a destination also implement
@@ -212,15 +228,48 @@
 //! ```
 //!
 //! The `examples/` directory covers the rest: the attribute macros, calling the
-//! original, argument rewriting, mini hooks, and custom arenas.
+//! original, argument rewriting, mini hooks, pointer-slot hooks, batches,
+//! pattern and offset targets, and custom arenas.
+//!
+//! # What dropping a hook does
+//!
+//! Nothing: a dropped hook stays applied if it was, and its code and detours
+//! stay allocated, as a call may be running them. Every hook type has the
+//! same three ways to end:
+//!
+//! - `leak()` says at the call site that the hook is kept for the life of
+//!   the process.
+//! - [`Guard::guard`] gives a [`HookGuard`], which removes the hook when it
+//!   is dropped.
+//! - `release_quiescent()` (unsafe) removes the hook and frees its code and
+//!   detours. Its caller promises that no call is inside the hook, which
+//!   nothing here can check.
+//!
+//! # Threads
+//!
+//! - Applying or removing a hook is safe against threads *entering* the
+//!   function: the patch is written so that a thread arriving at the first
+//!   byte runs the old code or the new, never a mix. A thread already
+//!   *inside* the bytes being replaced is not protected; [`apply_all`] and
+//!   [`remove_all`] stop the other threads and refuse when one is there.
+//! - Neither hook code nor the target is ever made non-executable.
+//! - A removed hook's code stays valid until `release_quiescent`, so a call
+//!   that entered the detour before the removal finishes in it.
+//! - Swapping a [`SavedRegisterHook`]'s detour, and applying or removing a
+//!   [`SlotHook`], is one atomic store. An [`Original`] is set before its
+//!   hook is applied.
+//! - Detours run on whichever threads call the function, possibly at once.
+//!   Hook values are `Send` and `Sync`, and are changed through `&mut self`.
 //!
 //! # Features
+//!
+//! None is on by default.
 //!
 //! - `macros` — the `#[hook]` / `#[mini_hook]` attribute macros, re-exported
 //!   from `hooking_macros`.
 //! - `reflect` — derive `facet::Facet` on [`DispatchResult`] / [`CallResult`]
 //!   and the signature-aware hook's [`ArgClass`] / [`ReturnClass`] /
-//!   [`ArgValue`] / [`ReturnValue`] / [`Outcome`],
+//!   [`ArgValue`] / [`ReturnValue`] / [`Outcome`] / [`RegisterConvention`],
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
 //!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
 //!   `reflect` feature, for the types re-exported from it.
@@ -246,6 +295,19 @@ compile_error!(
      patch writers it hooks with exist only there)"
 );
 
+/// The README's examples, compiled and run as documentation tests where
+/// every one of them applies: x86-64 Linux with the `macros` and `native`
+/// features.
+#[cfg(all(
+    doctest,
+    target_os = "linux",
+    target_arch = "x86_64",
+    feature = "macros",
+    feature = "native"
+))]
+#[doc = include_str!("../../README.md")]
+pub struct ReadmeDoctests;
+
 mod asm;
 pub mod error;
 pub mod hooks;
@@ -256,6 +318,9 @@ pub mod reflect;
 pub use stubbing::arena;
 /// Page protection, from [`stubbing`].
 pub use stubbing::mem;
+/// Finding loaded modules, their symbols and byte patterns in their code,
+/// from [`stubbing`]: what [`HookBuilder`]'s targets are resolved with.
+pub use stubbing::module;
 /// How hooked functions are patched: the patch writers and the arch-generic
 /// jump, relocation and code-window helpers (with their x86 forms in
 /// `patch::x86`), from [`stubbing`].

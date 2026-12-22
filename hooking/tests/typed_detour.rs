@@ -1,5 +1,7 @@
-//! Typed detours: `HookBuilder::typed_detour`, `Hook::create_typed`,
-//! `Hook::by_name_typed`, `hooking::detour` and `hooking::detour_by_name`, whose closure types are the hooked signature.
+//! Typed detours: `HookBuilder::detour_typed`, `Hook::create_typed`,
+//! `Hook::create_typed_by_name`, `hooking::detour_typed` and
+//! `hooking::detour_typed_by_name`, whose closure types are the hooked
+//! signature.
 #![cfg(target_arch = "x86_64")]
 
 use std::ffi::c_void;

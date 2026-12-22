@@ -138,12 +138,18 @@ mod native {
             .ret(Type::U64)
             .build()
             .unwrap();
-        let hook = unsafe {
+        let mut hook = unsafe {
             HookBuilder::at(address(target::function))
                 .context(9)
-                .detour_native(signature, |_: &hooking::NativeCall| Value::U64(0))
+                .detour_native(signature, |call: &hooking::NativeCall| {
+                    let original = NonNull::new(call.original().as_ptr().cast_mut()).unwrap();
+                    Value::U64(hook_context(original) as u64)
+                })
         }
         .unwrap();
         assert_eq!(unsafe { hook_context(hook.original_function()) }, 9);
+        unsafe { hook.apply_hook().unwrap() };
+        assert_eq!(common::call(target::function, 3, 10), 9);
+        unsafe { hook.remove_hook().unwrap() };
     }
 }

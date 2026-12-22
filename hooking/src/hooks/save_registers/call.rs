@@ -87,7 +87,8 @@ impl ReturnValue {
         }
     }
 
-    /// What a [`call_with_saved_regs`] call returned, read as `class`.
+    /// What a [`call_with_saved_regs`](crate::call_with_saved_regs) call
+    /// returned, read as `class`.
     ///
     /// ```
     /// use hooking::{CallResult, ReturnClass, ReturnValue};

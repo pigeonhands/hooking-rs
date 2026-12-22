@@ -1,4 +1,5 @@
-//! Hook a function through a **signature**, with `HookBuilder::save_registers_call`.
+//! Hook a function through a **signature**, with
+//! `HookBuilder::detour_save_registers_call`.
 //!
 //! A `Signature` lists each argument's class and the return class; it works
 //! out which saved register every argument is in, by the platform's calling

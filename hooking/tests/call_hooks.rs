@@ -1,4 +1,4 @@
-//! `HookBuilder::save_registers_call`: detours that read a call through a
+//! `HookBuilder::detour_save_registers_call`: detours that read a call through a
 //! `Signature` and return an `Outcome`.
 #![cfg(target_arch = "x86_64")]
 
