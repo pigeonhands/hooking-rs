@@ -25,7 +25,7 @@ use crate::hooks::build::writer::HookWriter;
 use crate::hooks::context::HookWords;
 use crate::hooks::hook::Hook;
 use crate::hooks::original::OriginalSlot;
-use stubbing::module::{Module, Pattern};
+use stubbing::module::{Module, ModuleInfo, Pattern};
 
 #[cfg(target_arch = "x86_64")]
 use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
@@ -38,7 +38,8 @@ use crate::hooks::save_registers::{
 
 /// What a [`HookBuilder`] places a hook on: a resolved address, a symbol to
 /// resolve (optionally within a named module), the first match of a byte
-/// pattern in a module, or an offset into a module.
+/// pattern in a module, or an offset into a module. For the last two, no
+/// module means the main program.
 #[derive(Debug, Clone, Copy)]
 enum Target<'t> {
     Address(NonNull<c_void>),
@@ -47,51 +48,102 @@ enum Target<'t> {
         symbol: &'t CStr,
     },
     Pattern {
-        module: &'t CStr,
+        module: Option<&'t CStr>,
         pattern: &'t str,
     },
     Offset {
-        module: &'t CStr,
+        module: Option<&'t CStr>,
         offset: usize,
     },
 }
 
+/// The loaded module `module` names, or the main program, with a name to
+/// report it by.
+fn module_info(module: Option<&CStr>) -> Result<(String, ModuleInfo)> {
+    match module {
+        Some(module) => {
+            let name = crate::hooks::module_name(module)?;
+            Ok((name.to_owned(), Module::find(name)?.info()?))
+        }
+        None => {
+            let info = ModuleInfo::main_program()?;
+            Ok((info.path.display().to_string(), info))
+        }
+    }
+}
+
 impl Target<'_> {
-    /// Resolve to the function address to hook.
+    /// Resolve to an address.
     unsafe fn resolve(&self) -> Result<NonNull<c_void>> {
         match *self {
             Target::Address(target) => Ok(target),
             Target::Symbol { module, symbol } => crate::hooks::find_symbol(module, symbol),
             Target::Pattern { module, pattern } => {
-                let name = crate::hooks::module_name(module)?;
                 let parsed: Pattern = pattern.parse()?;
-                let found = Module::find(name)?.info()?.find_code_pattern(&parsed)?;
+                let (name, info) = module_info(module)?;
+                let found = info.find_code_pattern(&parsed)?;
                 let found = found.ok_or_else(|| HookingError::PatternNotFound {
-                    module: name.into(),
+                    module: name,
                     pattern: pattern.into(),
                 })?;
                 NonNull::new(found as *mut c_void).ok_or(HookingError::InvalidTarget(found))
             }
             Target::Offset { module, offset } => {
-                let name = crate::hooks::module_name(module)?;
-                let info = Module::find(name)?.info()?;
-                let outside = || HookingError::OffsetOutsideModule {
-                    module: name.into(),
-                    offset,
-                };
+                let (name, info) = module_info(module)?;
                 if offset >= info.size {
-                    return Err(outside());
+                    return Err(HookingError::OffsetOutsideModule {
+                        module: name,
+                        offset,
+                    });
                 }
-                NonNull::new((info.base + offset) as *mut c_void).ok_or_else(outside)
+                let address = info.base + offset;
+                NonNull::new(address as *mut c_void).ok_or(HookingError::InvalidTarget(address))
             }
         }
     }
 }
 
+/// A step from the address a [`Target`] resolved to towards the function to
+/// hook.
+#[derive(Debug, Clone, Copy)]
+enum TargetStep {
+    /// Move by this many bytes.
+    Offset(isize),
+    /// Read the 32-bit displacement here, and go where it points: the
+    /// address after it, plus the displacement.
+    FollowRel32,
+}
+
+impl TargetStep {
+    /// Take the step from `address`.
+    ///
+    /// # Safety
+    /// For [`FollowRel32`](Self::FollowRel32), four bytes at `address` must
+    /// be readable.
+    unsafe fn take(self, address: NonNull<c_void>) -> Result<NonNull<c_void>> {
+        let from = address.as_ptr() as usize;
+        let to = match self {
+            TargetStep::Offset(bytes) => from.wrapping_add_signed(bytes),
+            TargetStep::FollowRel32 => {
+                let displacement = unsafe { address.cast::<i32>().read_unaligned() };
+                from.wrapping_add(size_of::<i32>())
+                    .wrapping_add_signed(displacement as isize)
+            }
+        };
+        NonNull::new(to as *mut c_void).ok_or(HookingError::InvalidTarget(to))
+    }
+}
+
+/// The most [`offset`](HookBuilder::offset) and
+/// [`follow_rel32`](HookBuilder::follow_rel32) steps one builder holds.
+const MAX_TARGET_STEPS: usize = 8;
+
 /// Fluently configures and installs a hook.
 ///
 /// Pick a target with [`at`](Self::at), [`symbol`](Self::symbol),
-/// [`pattern`](Self::pattern) or [`at_offset`](Self::at_offset), optionally a
+/// [`pattern`](Self::pattern) or [`at_offset`](Self::at_offset), adjust it
+/// with [`offset`](Self::offset) / [`follow_rel32`](Self::follow_rel32) if it
+/// isn't the function's start, optionally give a [`context`](Self::context), a
 /// custom [`writer`](Self::with_writer) and an [`original`](Self::original)
 /// slot to fill, then a terminal that chooses the detour kind. Every
 /// terminal is `detour_` and the kind, and returns the hook unapplied:
@@ -124,6 +176,7 @@ pub struct HookBuilder<'t, 'w> {
     writer: HookWriter<'w>,
     original: Option<&'t dyn OriginalSlot>,
     context: usize,
+    steps: [Option<TargetStep>; MAX_TARGET_STEPS],
 }
 
 impl std::fmt::Debug for HookBuilder<'_, '_> {
@@ -133,6 +186,7 @@ impl std::fmt::Debug for HookBuilder<'_, '_> {
             .field("writer", &self.writer)
             .field("fills_original", &self.original.is_some())
             .field("context", &self.context)
+            .field("steps", &self.steps.iter().flatten().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -149,6 +203,7 @@ impl<'t> HookBuilder<'t, 'static> {
             writer: HookWriter::from_static(),
             original: None,
             context: 0,
+            steps: [None; MAX_TARGET_STEPS],
         }
     }
 
@@ -159,9 +214,14 @@ impl<'t> HookBuilder<'t, 'static> {
     }
 
     /// Hook the function at the first match of a byte `pattern` in the
-    /// loaded `module`: hex bytes separated by spaces, with `??` for any
-    /// byte (`"48 8B ?? ?? E8"`), searched in the module's executable pages
-    /// when a terminal installs the hook.
+    /// loaded `module`, or in the main program for `None`: hex bytes
+    /// separated by spaces, with `??` for any byte (`"48 8B ?? ?? E8"`),
+    /// searched in the module's executable pages when a terminal installs
+    /// the hook.
+    ///
+    /// A pattern that matches inside a function, or at a call to it, reaches
+    /// the function's start with [`offset`](Self::offset) and
+    /// [`follow_rel32`](Self::follow_rel32).
     ///
     /// ```no_run
     /// use std::ffi::c_void;
@@ -171,17 +231,18 @@ impl<'t> HookBuilder<'t, 'static> {
     /// # extern "C" fn detour() {}
     /// let detour = NonNull::new(detour as *mut c_void).unwrap();
     /// let hook = unsafe {
-    ///     HookBuilder::pattern(c"game.dll", "40 53 48 83 EC 20 8B D9 E8 ?? ?? ?? ??")
+    ///     HookBuilder::pattern(Some(c"game.dll"), "40 53 48 83 EC 20 8B D9 E8 ?? ?? ?? ??")
     ///         .detour_raw(detour)
     /// };
     /// ```
-    pub fn pattern(module: &'t CStr, pattern: &'t str) -> Self {
+    pub fn pattern(module: Option<&'t CStr>, pattern: &'t str) -> Self {
         Self::new(Target::Pattern { module, pattern })
     }
 
     /// Hook the function `offset` bytes into the loaded `module` (from its
-    /// base address): for a function found once in a disassembler.
-    pub fn at_offset(module: &'t CStr, offset: usize) -> Self {
+    /// base address), or into the main program for `None`: for a function
+    /// found once in a disassembler.
+    pub fn at_offset(module: Option<&'t CStr>, offset: usize) -> Self {
         Self::new(Target::Offset { module, offset })
     }
 }
@@ -194,6 +255,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
             writer,
             original: self.original,
             context: self.context,
+            steps: self.steps,
         }
     }
 
@@ -280,6 +342,68 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         }
     }
 
+    /// Move the target by `bytes` from where it resolved to (or from where
+    /// the steps before this one left it): back to the start of a function a
+    /// pattern matched inside, or on to an operand to follow.
+    ///
+    /// # Panics
+    /// If the builder already holds eight steps.
+    pub fn offset(self, bytes: isize) -> Self {
+        self.step(TargetStep::Offset(bytes))
+    }
+
+    /// Follow the 32-bit relative displacement at the target: the operand of
+    /// a `call` or `jmp` there. The target becomes the address after the
+    /// displacement plus the displacement, which is where the instruction
+    /// goes when the displacement is its last four bytes.
+    ///
+    /// A pattern matching a call site hooks the function called: skip the
+    /// opcode with [`offset`](Self::offset), then follow the operand.
+    ///
+    /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
+    /// use hooking::HookBuilder;
+    /// # extern "C" fn detour() {}
+    /// let detour = NonNull::new(detour as *mut c_void).unwrap();
+    /// // The pattern ends in `call rel32` (E8 and four bytes), nine bytes in.
+    /// let hook = unsafe {
+    ///     HookBuilder::pattern(None, "48 89 5C 24 08 8B D9 33 C9 E8 ?? ?? ?? ??")
+    ///         .offset(10)
+    ///         .follow_rel32()
+    ///         .detour_raw(detour)
+    /// };
+    /// ```
+    ///
+    /// The terminal reads the displacement, so its safety contract covers
+    /// the four bytes being readable.
+    ///
+    /// # Panics
+    /// If the builder already holds eight steps.
+    pub fn follow_rel32(self) -> Self {
+        self.step(TargetStep::FollowRel32)
+    }
+
+    fn step(mut self, step: TargetStep) -> Self {
+        let free = self
+            .steps
+            .iter_mut()
+            .find(|slot| slot.is_none())
+            .expect("a hook target takes at most eight offset and follow steps");
+        *free = Some(step);
+        self
+    }
+
+    /// The address to hook: the target, after every step.
+    unsafe fn resolve_target(&self) -> Result<NonNull<c_void>> {
+        let mut address = unsafe { self.target.resolve()? };
+        for step in self.steps.iter().flatten() {
+            address = unsafe { step.take(address)? };
+        }
+        Ok(address)
+    }
+
     /// Fill the [`original`](Self::original) slot, if one was given.
     fn record_original(&self, original_function: NonNull<c_void>) {
         if let Some(slot) = self.original {
@@ -294,7 +418,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// The target must be a function at least as long as the patch, and
     /// `destination` must match its signature and calling convention.
     pub unsafe fn detour_raw(self, destination: NonNull<c_void>) -> Result<Hook<'w>> {
-        let target = unsafe { self.target.resolve()? };
+        let target = unsafe { self.resolve_target()? };
         let hook = unsafe {
             self.writer
                 .create_with_words(target, destination, self.words())?
@@ -313,7 +437,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         self,
         destination: NonNull<c_void>,
     ) -> Result<crate::hooks::MiniHook<'w>> {
-        let target = unsafe { self.target.resolve()? };
+        let target = unsafe { self.resolve_target()? };
         let hook = unsafe {
             self.writer
                 .create_mini_with_words(target, destination, self.words())?
@@ -334,7 +458,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         self,
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'w>> {
-        let target = unsafe { self.target.resolve()? };
+        let target = unsafe { self.resolve_target()? };
         let hook = unsafe {
             SavedRegisterHook::install(&self.writer, target, self.context, Detour::raw(dispatch))?
         };
@@ -353,7 +477,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     where
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
-        let target = unsafe { self.target.resolve()? };
+        let target = unsafe { self.resolve_target()? };
         let hook = unsafe {
             SavedRegisterHook::install(&self.writer, target, self.context, Detour::closure(detour))?
         };

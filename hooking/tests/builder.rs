@@ -90,7 +90,7 @@ fn a_pattern_finds_the_function_to_hook() {
     let expected = call(by_pattern, 3, 5);
 
     let mut hook = unsafe {
-        HookBuilder::pattern(&module, &pattern)
+        HookBuilder::pattern(Some(&module), &pattern)
             .original(&PATTERN_ORIGINAL)
             .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
     }
@@ -107,7 +107,7 @@ fn a_missing_pattern_is_an_error() {
     // A run of `ud2`s that no compiled function holds.
     let pattern = "0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B";
     let error = unsafe {
-        HookBuilder::pattern(&module, pattern)
+        HookBuilder::pattern(Some(&module), pattern)
             .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
     }
     .unwrap_err();
@@ -117,7 +117,7 @@ fn a_missing_pattern_is_an_error() {
     );
 
     let error = unsafe {
-        HookBuilder::pattern(&module, "48 8B ZZ")
+        HookBuilder::pattern(Some(&module), "48 8B ZZ")
             .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
     }
     .unwrap_err();
@@ -139,7 +139,7 @@ fn an_offset_finds_the_function_to_hook() {
     let expected = call(by_offset, 4, 6);
 
     let mut hook = unsafe {
-        HookBuilder::at_offset(&module, offset)
+        HookBuilder::at_offset(Some(&module), offset)
             .original(&OFFSET_ORIGINAL)
             .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
     }
@@ -149,7 +149,7 @@ fn an_offset_finds_the_function_to_hook() {
     unsafe { hook.remove_hook().unwrap() };
 
     let error = unsafe {
-        HookBuilder::at_offset(&module, info.size)
+        HookBuilder::at_offset(Some(&module), info.size)
             .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
     }
     .unwrap_err();
@@ -273,4 +273,88 @@ mod save_registers {
             unsafe { hook.remove_hook().unwrap() };
         }
     }
+}
+
+salted!(in_main_program = 16, called = 17);
+
+/// `None` for the module is the main program, which is this test binary.
+#[test]
+fn no_module_is_the_main_program() {
+    let main = ModuleInfo::main_program().unwrap();
+    let offset = in_main_program as *const () as usize - main.base;
+    let hook = unsafe {
+        HookBuilder::at_offset(None, offset)
+            .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
+    }
+    .unwrap();
+    assert_eq!(
+        hook.target().as_ptr() as usize,
+        in_main_program as *const () as usize
+    );
+
+    let pattern = unique_pattern(&main, by_pattern);
+    let hook = unsafe {
+        HookBuilder::pattern(None, &pattern)
+            .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
+    }
+    .unwrap();
+    assert_eq!(
+        hook.target().as_ptr() as usize,
+        by_pattern as *const () as usize
+    );
+}
+
+static STEP_ORIGINAL: Original<BinaryFn> = Original::new();
+
+extern "C" fn step_detour(a: u64, b: u64) -> u64 {
+    let original = unsafe { STEP_ORIGINAL.get() };
+    original(a, b).wrapping_add(3)
+}
+
+/// A call site, as a pattern would find it: `call rel32` to `called`, with a
+/// byte before it. `offset` skips to the operand and `follow_rel32` goes to
+/// the function called.
+#[test]
+fn steps_lead_from_a_call_site_to_the_function_called() {
+    use hooking::arena::CodeArena;
+
+    static ARENA: hooking::arena::DefaultArena = hooking::arena::DefaultArena::new();
+    let callee = called as *const () as usize;
+    let site = ARENA
+        .place(Some(callee), &mut |at| {
+            // nop; call rel32
+            let after_call = at as i64 + 6;
+            let displacement = i32::try_from(callee as i64 - after_call)
+                .map_err(|_| stubbing::mem::MemoryError::BadAddress(at))?;
+            let mut code = vec![0x90, 0xE8];
+            code.extend(displacement.to_le_bytes());
+            Ok(code)
+        })
+        .unwrap();
+
+    let expected = call(called, 2, 9);
+    let mut hook = unsafe {
+        HookBuilder::at(site.cast())
+            .offset(2)
+            .follow_rel32()
+            .original(&STEP_ORIGINAL)
+            .detour_mini(NonNull::new(step_detour as *mut c_void).unwrap())
+    }
+    .unwrap();
+    assert_eq!(hook.target().as_ptr() as usize, callee);
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call(called, 2, 9), expected.wrapping_add(3));
+    unsafe { hook.remove_hook().unwrap() };
+
+    // Steps apply in order: back two bytes from the operand is the site.
+    let hook = unsafe {
+        HookBuilder::at(site.cast())
+            .offset(2)
+            .offset(-2)
+            .offset(2)
+            .follow_rel32()
+            .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
+    }
+    .unwrap();
+    assert_eq!(hook.target().as_ptr() as usize, callee);
 }
