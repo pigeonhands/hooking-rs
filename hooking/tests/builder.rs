@@ -104,10 +104,19 @@ fn a_pattern_finds_the_function_to_hook() {
 #[test]
 fn a_missing_pattern_is_an_error() {
     let (module, _) = this_program();
-    // A run of `ud2`s that no compiled function holds.
-    let pattern = "0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B 0F 0B";
+    // Bytes worked out here, so that no code (and no constant) holds them.
+    let mut state = std::hint::black_box(0x2545_F491_4F6C_DD1D_u64);
+    let bytes: Vec<String> = (0..32)
+        .map(|_| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            format!("{:02X}", (state >> 56) as u8)
+        })
+        .collect();
+    let pattern = bytes.join(" ");
     let error = unsafe {
-        HookBuilder::pattern(Some(&module), pattern)
+        HookBuilder::pattern(Some(&module), &pattern)
             .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
     }
     .unwrap_err();
