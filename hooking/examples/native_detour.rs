@@ -83,7 +83,7 @@ fn main() -> hooking::Result<()> {
         hooking::detour_native_typed(NonNull::new(add as *mut c_void).unwrap(), doubled)?
     };
     println!("add(2, 3) hooked: {}", add(2, 3));
-    unsafe { hook.free_detour_quiescent() };
+    unsafe { hook.release_quiescent().unwrap() };
     println!("add(2, 3) after freeing: {}", add(2, 3));
     Ok(())
 }

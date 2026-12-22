@@ -37,7 +37,6 @@ use std::mem::ManuallyDrop;
 use std::ops::{Deref, DerefMut};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use native::{
@@ -108,14 +107,6 @@ fn return_storage(ty: &Type) -> Vec<u64> {
     vec![0u64; ty.layout(DataModel::host()).size.div_ceil(8).max(1)]
 }
 
-/// What a native hook's callback shares with the hook.
-struct Shared<O> {
-    /// The original, set once the hook is made and before it can be applied.
-    original: OnceLock<O>,
-    /// Set when the hook is dropped: later calls go straight to the original.
-    detached: AtomicBool,
-}
-
 /// What a native detour calls the original through.
 trait OriginalFunction: Send + Sync + 'static {
     fn function(&self) -> &Function;
@@ -144,26 +135,15 @@ where
 /// [`detour_native_typed`].
 ///
 /// It derefs to its [`Hook`] for `apply_hook`, `remove_hook` and the rest.
-/// Dropping it doesn't remove the hook (as with a [`Hook`]): calls then pass
-/// straight through to the original, and the detour is leaked, as a call
-/// may still be running it. To free it, use
-/// [`free_detour_quiescent`](Self::free_detour_quiescent); to keep the detour
-/// installed for good, [`into_hook`](Self::into_hook).
+/// Dropping it changes nothing, as for every hook (see
+/// [`Hook`](Hook#dropping)): an applied hook keeps running its detour.
+/// [`release_quiescent`](Self::release_quiescent) removes the hook and frees
+/// the detour.
+#[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct NativeHook<'a> {
     hook: Hook<'a>,
+    /// Freed only by `release_quiescent`: a call may be running it.
     callback: ManuallyDrop<Callback>,
-    detached: Arc<dyn Detach>,
-}
-
-/// Detaches a hook's detour, whatever its original's type.
-trait Detach: Send + Sync {
-    fn detach(&self);
-}
-
-impl<O: Send + Sync> Detach for Shared<O> {
-    fn detach(&self) {
-        self.detached.store(true, Ordering::Release);
-    }
 }
 
 impl<'a> NativeHook<'a> {
@@ -180,14 +160,11 @@ impl<'a> NativeHook<'a> {
         O: OriginalFunction,
         H: Fn(&CallbackArgs<'_>, &O, *mut c_void) + Send + Sync + 'static,
     {
-        let shared = Arc::new(Shared::<O> {
-            original: OnceLock::new(),
-            detached: AtomicBool::new(false),
-        });
+        // Set once the hook is made, before it can be applied.
+        let shared = Arc::new(OnceLock::<O>::new());
         let in_callback = Arc::clone(&shared);
         let dispatch = move |args: &CallbackArgs<'_>, ret: *mut c_void| {
             let original = in_callback
-                .original
                 .get()
                 .expect("a native hook's original is set before it is applied");
             let pass_through = || {
@@ -198,9 +175,6 @@ impl<'a> NativeHook<'a> {
                 // `ret` is the callback's return storage.
                 unsafe { call.call_original_into(ret) };
             };
-            if in_callback.detached.load(Ordering::Acquire) {
-                return pass_through();
-            }
             // A panic can't unwind into the caller: pass the call through
             // instead.
             if catch_unwind(AssertUnwindSafe(|| handler(args, original, ret))).is_err() {
@@ -220,11 +194,10 @@ impl<'a> NativeHook<'a> {
         let original = unsafe { Function::builder_at(hook.original_function().as_ptr()) }
             .signature(signature)
             .build()?;
-        let _ = shared.original.set(make_original(original)?);
+        let _ = shared.set(make_original(original)?);
         Ok(Self {
             hook,
             callback: ManuallyDrop::new(callback),
-            detached: shared,
         })
     }
 
@@ -233,39 +206,33 @@ impl<'a> NativeHook<'a> {
         &self.callback
     }
 
-    /// The hook as a plain [`Hook`] whose detour stays installed for good:
-    /// dropping the `Hook` leaves calls running the detour, which is leaked.
+    /// The hook as a plain [`Hook`] running the same detour, which stays
+    /// allocated, also after the `Hook`'s own `release_quiescent`.
     pub fn into_hook(self) -> Hook<'a> {
-        let this = ManuallyDrop::new(self);
-        // SAFETY: `this` is never used or dropped again, so each field is
-        // moved out once; the callback stays leaked, and the shared state's
-        // count is dropped without detaching.
-        unsafe {
-            drop(std::ptr::read(&this.detached));
-            std::ptr::read(&this.hook)
-        }
+        self.hook
     }
 
-    /// Remove the hook if it is applied, then free its detour. If removing
-    /// it fails, the detour is leaked instead, as calls still reach it.
+    /// Give the hook up for good, as dropping it does: if it is applied,
+    /// calls keep running the detour for the rest of the process, and its
+    /// code and detour stay allocated. Says so at the call site, where a
+    /// bare drop or `mem::forget` doesn't.
+    pub fn leak(self) {}
+
+    /// Remove the hook if it is applied, then free its detour and give its
+    /// code back to the arena.
+    ///
+    /// If removing it fails, nothing is freed and the hook stays applied, as
+    /// if it had been [leaked](Self::leak).
     ///
     /// # Safety
-    /// No call to the hooked function may be running the detour, nor start
-    /// one while this runs: every call that entered the hook must have
-    /// returned.
-    pub unsafe fn free_detour_quiescent(mut self) {
-        if self.hook.is_applied() && unsafe { self.hook.remove_hook() }.is_err() {
-            return; // Dropping `self` detaches and leaks the detour.
-        }
-        self.detached.detach();
-        let mut this = ManuallyDrop::new(self);
-        // SAFETY: the hook is removed and no call is running the detour;
-        // `this` is never dropped, so each field is dropped once here.
-        unsafe {
-            ManuallyDrop::drop(&mut this.callback);
-            std::ptr::drop_in_place(&mut this.hook);
-            std::ptr::drop_in_place(&mut this.detached);
-        }
+    /// As for [`Hook::release_quiescent`]: no call to the hooked function
+    /// may be inside the hook (its detour, or the original the detour
+    /// called), nor enter it while this runs.
+    pub unsafe fn release_quiescent(mut self) -> Result<()> {
+        unsafe { self.hook.remove_hook()? };
+        // SAFETY: nothing runs the callback, and it is dropped once, here.
+        unsafe { ManuallyDrop::drop(&mut self.callback) };
+        unsafe { self.hook.release_quiescent() }
     }
 }
 
@@ -279,14 +246,6 @@ impl<'a> Deref for NativeHook<'a> {
 impl<'a> DerefMut for NativeHook<'a> {
     fn deref_mut(&mut self) -> &mut Hook<'a> {
         &mut self.hook
-    }
-}
-
-impl Drop for NativeHook<'_> {
-    fn drop(&mut self) {
-        // The callback stays leaked (it is `ManuallyDrop`): a call may still
-        // be running it, and while the hook is applied calls still reach it.
-        self.detached.detach();
     }
 }
 

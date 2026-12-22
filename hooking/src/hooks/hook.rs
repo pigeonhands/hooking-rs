@@ -29,7 +29,18 @@ use crate::patch::{Patch, PatchWriter};
 /// or [`HookBuilder`], then [`apply_hook`](Self::apply_hook) it; or get it
 /// already applied from [`detour_raw`](crate::detour_raw) /
 /// [`detour_raw_by_name`](crate::detour_raw_by_name).
+///
+/// # Dropping
+///
+/// Every hook type follows one rule: dropping a hook changes nothing. An
+/// applied hook stays applied and keeps running its detour, and the hook's
+/// code and detour stay allocated, as a call may be running them at any
+/// time. [`leak`](Self::leak) is that, said out loud;
+/// [`remove_hook`](Self::remove_hook) undoes the patch; and
+/// [`release_quiescent`](Self::release_quiescent) also frees what the hook
+/// allocated, for a caller that knows no call is inside it.
 #[derive(Debug)]
+#[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct Hook<'a> {
     code: HookCode<'a>,
     patch: Patch<'a>,
@@ -200,6 +211,49 @@ impl<'a> Hook<'a> {
     /// patched bytes during the call.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
         Ok(unsafe { self.patch.remove_checked() }?)
+    }
+
+    /// Give the hook up for good, as dropping it does: if it is applied,
+    /// calls keep running the detour for the rest of the process, and its
+    /// code stays in the arena. Says so at the call site, where a bare drop
+    /// or `mem::forget` doesn't.
+    pub fn leak(self) {}
+
+    /// Remove the hook if it is applied, then give its code back to the
+    /// arena for reuse.
+    ///
+    /// If removing it fails, nothing is freed and the hook stays applied, as
+    /// if it had been [leaked](Self::leak).
+    ///
+    /// ```
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
+    /// use hooking::Hook;
+    /// #[inline(never)]
+    /// extern "C" fn target(a: u64) -> u64 { std::hint::black_box(a) }
+    /// extern "C" fn detour(a: u64) -> u64 { a + 1 }
+    /// let call = std::hint::black_box(target as extern "C" fn(u64) -> u64);
+    ///
+    /// let target = NonNull::new(target as *mut c_void).unwrap();
+    /// let detour = NonNull::new(detour as *mut c_void).unwrap();
+    /// let mut hook = unsafe { Hook::create(target, detour) }.unwrap();
+    /// unsafe { hook.apply_hook().unwrap() };
+    /// assert_eq!(call(1), 2);
+    /// // No other thread calls `target`, and no call is inside the hook.
+    /// unsafe { hook.release_quiescent().unwrap() };
+    /// assert_eq!(call(1), 1);
+    /// ```
+    ///
+    /// # Safety
+    /// As for [`remove_hook`](Self::remove_hook). And no thread may be
+    /// running the hook's trampoline or original function, or run them
+    /// later: every call that entered the hook must have returned, and
+    /// nothing may keep [`original_function`](Self::original_function) to
+    /// call.
+    pub unsafe fn release_quiescent(mut self) -> Result<()> {
+        unsafe { self.remove_hook()? };
+        Ok(unsafe { self.code.placed.release() }?)
     }
 
     /// The hook's patch, for a batch to apply or remove with others.

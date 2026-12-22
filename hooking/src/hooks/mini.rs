@@ -38,7 +38,11 @@ use stubbing::stub::{Part, Placed, Stub};
 /// (such as GCC's static chain pointer, or hidden arguments in JIT runtimes),
 /// which a `Hook`'s trampoline would overwrite, or to save the trampoline's
 /// jump and memory when `original_function_ptr` isn't needed.
+///
+/// Dropping it changes nothing, as for every hook: see
+/// [`Hook`](super::Hook#dropping).
 #[derive(Debug)]
+#[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct MiniHook<'a> {
     placed: Placed<'a>,
     /// A jump to the destination, when the patch can't reach it itself.
@@ -144,6 +148,26 @@ impl<'a> MiniHook<'a> {
     /// patched bytes during the call.
     pub unsafe fn remove_hook(&mut self) -> Result<()> {
         Ok(unsafe { self.patch.remove_checked() }?)
+    }
+
+    /// Give the hook up for good, as dropping it does: if it is applied,
+    /// calls keep running the detour for the rest of the process, and its
+    /// code stays in the arena. Says so at the call site, where a bare drop
+    /// or `mem::forget` doesn't.
+    pub fn leak(self) {}
+
+    /// Remove the hook if it is applied, then give its code back to the
+    /// arena for reuse. If removing it fails, nothing is freed and the hook
+    /// stays applied, as if it had been [leaked](Self::leak).
+    ///
+    /// # Safety
+    /// As for [`remove_hook`](Self::remove_hook). And no thread may be
+    /// running the hook's code or original function, or run them later:
+    /// every call that entered the hook must have returned, and nothing may
+    /// keep [`original_function`](Self::original_function) to call.
+    pub unsafe fn release_quiescent(mut self) -> Result<()> {
+        unsafe { self.remove_hook()? };
+        Ok(unsafe { self.placed.release() }?)
     }
 
     /// The hook's patch, for a batch to apply or remove with others.

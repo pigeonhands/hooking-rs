@@ -369,10 +369,10 @@ extern "C" fn dropped_after_removal(a: u64) -> u64 {
     std::hint::black_box(a) + 2
 }
 
-/// Dropping an applied closure hook must not free the closure the hook
-/// still calls: later calls pass through to the original instead.
+/// Dropping an applied closure hook changes nothing: calls keep running
+/// the closure, which stays allocated.
 #[test]
-fn dropping_an_applied_closure_hook_passes_through() {
+fn dropping_an_applied_closure_hook_keeps_its_detour() {
     let _serial = serial();
     let captured = std::sync::Arc::new(vec![7u64; 64]);
     let held = captured.clone();
@@ -386,34 +386,62 @@ fn dropping_an_applied_closure_hook_passes_through() {
     assert_eq!(call(1), 7);
 
     drop(hook);
-    // Reuse the freed memory, as the crash this guards against needed.
+    // Reuse any memory the drop freed.
     let _churn: Vec<Vec<u8>> = (0..64).map(|_| vec![0xAB; 64]).collect();
-    assert_eq!(call(1), 2); // the original
-    // The closure was kept alive (leaked), not freed.
+    assert_eq!(call(1), 7);
     assert_eq!(std::sync::Arc::strong_count(&captured), 2);
 }
 
-/// Dropping keeps the closure even once the hook is removed (a call may
-/// still be running it); free_detour_quiescent frees it.
+/// `release_quiescent` removes an applied hook, frees every closure it has
+/// had, and gives its code back to the arena.
 #[test]
-fn freeing_a_removed_closure_hook_frees_it() {
+fn releasing_a_closure_hook_frees_its_detours_and_code() {
     let _serial = serial();
-    let captured = std::sync::Arc::new(());
-    let held = captured.clone();
-    let mut hook = unsafe {
-        hooking::HookBuilder::at(NonNull::new(dropped_after_removal as *mut c_void).unwrap())
-            .detour_save_registers_fn(move |_| {
-                let _ = &held;
-                DispatchResult::OverrideInt(0)
-            })
-    }
-    .unwrap();
-    unsafe { hook.apply_hook().unwrap() };
-    unsafe { hook.remove_hook().unwrap() };
-    unsafe { hook.free_detour_quiescent() };
-    assert_eq!(std::sync::Arc::strong_count(&captured), 1);
+    let arena = hooking::arena::DualMappedArena::new();
+    let writer = hooking::HookWriter::new(&arena);
+    let target = NonNull::new(dropped_after_removal as *mut c_void).unwrap();
     let call = std::hint::black_box(dropped_after_removal as extern "C" fn(u64) -> u64);
+    let first = std::sync::Arc::new(());
+    let second = std::sync::Arc::new(());
+
+    let make = |held: std::sync::Arc<()>| {
+        unsafe {
+            hooking::HookBuilder::at(target)
+                .with_writer(writer)
+                .detour_save_registers_fn(move |_| {
+                    let _ = &held;
+                    DispatchResult::OverrideInt(0)
+                })
+        }
+        .unwrap()
+    };
+    let mut hook = make(first.clone());
+    let code = hook.trampoline();
+    unsafe { hook.apply_hook().unwrap() };
+    let held = second.clone();
+    unsafe {
+        hook.set_detour(move |_| {
+            let _ = &held;
+            DispatchResult::OverrideInt(1)
+        })
+        .unwrap()
+    };
+    assert_eq!(call(1), 1);
+    assert_eq!(
+        std::sync::Arc::strong_count(&first),
+        2,
+        "a replaced detour is kept"
+    );
+
+    unsafe { hook.release_quiescent().unwrap() };
     assert_eq!(call(1), 3);
+    assert_eq!(std::sync::Arc::strong_count(&first), 1);
+    assert_eq!(std::sync::Arc::strong_count(&second), 1);
+
+    // The arena hands the same room to the next hook.
+    let again = make(first.clone());
+    assert_eq!(again.trampoline(), code);
+    unsafe { again.release_quiescent().unwrap() };
 }
 
 /// Returns the `al` it was called with: for a variadic System V callee, the
@@ -501,7 +529,7 @@ extern "C" fn swapped_while_called(a: u64) -> u64 {
     std::hint::black_box(a)
 }
 
-/// Detours swapped and the hook dropped while other threads call the hooked
+/// Detours swapped and the hook removed while other threads call the hooked
 /// function: each call sees a whole detour (old, new, or none).
 #[test]
 fn detours_swap_while_the_function_is_called() {
@@ -533,13 +561,15 @@ fn detours_swap_while_the_function_is_called() {
                 .unwrap()
         };
     }
-    drop(hook); // still applied: calls now pass through
+    unsafe { hook.remove_hook().unwrap() };
     std::thread::sleep(std::time::Duration::from_millis(20));
     stop.store(true, Ordering::Relaxed);
     for caller in callers {
         caller.join().unwrap();
     }
     assert_eq!(swapped_while_called(5), 5);
+    // Every caller has returned, so nothing is inside the hook.
+    unsafe { hook.release_quiescent().unwrap() };
 }
 
 #[inline(never)]

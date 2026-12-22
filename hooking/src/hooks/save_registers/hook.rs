@@ -86,8 +86,7 @@ where
 }
 
 /// Where a [`SavedRegisterHook`]'s code finds its detour: written into the
-/// code once, as the context's data, and never freed, as the code can reach
-/// it for as long as the hook may be applied.
+/// code once, as the context's data, and freed only with the code.
 struct DetourCell {
     current: AtomicPtr<Detour>,
 }
@@ -101,8 +100,8 @@ extern "C" fn cell_entry(
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
 ) -> DispatchResult {
-    // SAFETY: the cell is never freed, and a detour it points at is only
-    // freed once no call can be running it.
+    // SAFETY: the cell, and a detour it points at, are only freed once no
+    // call can be running the hook's code.
     let cell = unsafe { &*data.cast::<DetourCell>() };
     let detour = cell.current.load(Ordering::Acquire);
     match unsafe { detour.as_ref() } {
@@ -121,13 +120,13 @@ extern "C" fn cell_entry(
 /// detour ([`set_detour`](Self::set_detour), [`set_dispatch`](Self::set_dispatch))
 /// is a single atomic store, safe while the function is being called on
 /// other threads. A call that read the old detour may still be running it,
-/// though, even after the hook is removed, so a replaced closure is not
-/// freed: the hook keeps it until it is dropped, and then leaks it.
-/// [`free_detour_quiescent`](Self::free_detour_quiescent) frees them all,
-/// for a caller that knows no call is in flight.
+/// though, even after the hook is removed, so a replaced closure is kept.
 ///
-/// Dropping it doesn't remove the hook: if it is still applied, later
-/// calls pass straight through to the original.
+/// Dropping it changes nothing, as for every hook (see
+/// [`Hook`](Hook#dropping)): an applied hook keeps running its detour, and
+/// every detour it has had stays allocated.
+/// [`release_quiescent`](Self::release_quiescent) removes the hook and
+/// frees them all, for a caller that knows no call is in flight.
 ///
 /// It derefs to the underlying [`Hook`], so `apply_hook` / `remove_hook` /
 /// `original_function` work directly; converts to a bare [`Hook`] with
@@ -151,10 +150,11 @@ extern "C" fn cell_entry(
 /// // Swap the detour without re-creating the hook:
 /// unsafe { hook.set_detour(|_| DispatchResult::Passthrough).unwrap() };
 /// ```
+#[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct SavedRegisterHook<'a> {
     hook: Hook<'a>,
-    /// Where the hook's code finds its detour.
-    cell: &'static DetourCell,
+    /// Where the hook's code finds its detour: a leaked box.
+    cell: NonNull<DetourCell>,
     /// Detours replaced while the hook lived: a call may still be running
     /// them.
     retired: Vec<*mut Detour>,
@@ -181,13 +181,10 @@ impl<'a> SavedRegisterHook<'a> {
         detour: Detour,
     ) -> Result<Self> {
         let detour = Box::into_raw(Box::new(detour));
-        let cell: &'static DetourCell = Box::leak(Box::new(DetourCell {
+        let cell = NonNull::from(Box::leak(Box::new(DetourCell {
             current: AtomicPtr::new(detour),
-        }));
-        let context = [
-            cell_entry as SaveRegsEntry as usize,
-            cell as *const _ as usize,
-        ];
+        })));
+        let context = [cell_entry as SaveRegsEntry as usize, cell.as_ptr() as usize];
         match unsafe { writer.install_save_registers(target, context) } {
             Ok(hook) => Ok(Self {
                 hook,
@@ -195,8 +192,9 @@ impl<'a> SavedRegisterHook<'a> {
                 retired: Vec::new(),
             }),
             Err(error) => {
-                // Nothing can reach the detour; the cell stays leaked.
+                // No code was placed, so nothing can reach either.
                 unsafe { free_detour(detour) };
+                drop(unsafe { Box::from_raw(cell.as_ptr()) });
                 Err(error)
             }
         }
@@ -205,7 +203,10 @@ impl<'a> SavedRegisterHook<'a> {
     /// Point the hook at `detour`, keeping the one it replaces.
     fn swap(&mut self, detour: Detour) {
         let new = Box::into_raw(Box::new(detour));
-        let old = self.cell.current.swap(new, Ordering::AcqRel);
+        // SAFETY: the cell lives until `release_quiescent` consumes the hook.
+        let old = unsafe { self.cell.as_ref() }
+            .current
+            .swap(new, Ordering::AcqRel);
         if !old.is_null() {
             self.retired.push(old);
         }
@@ -254,10 +255,9 @@ impl<'a> SavedRegisterHook<'a> {
         Ok(())
     }
 
-    /// The hook as a plain [`Hook`] whose current detour stays installed for
-    /// good: it can no longer be swapped, and dropping the `Hook` leaves it
-    /// in place rather than passing calls through. The detours it has had
-    /// are leaked.
+    /// The hook as a plain [`Hook`] running its current detour, which can
+    /// no longer be swapped. The detours it has had stay allocated, also
+    /// after the `Hook`'s own `release_quiescent`.
     ///
     /// ```no_run
     /// # #[cfg(target_arch = "x86_64")] {
@@ -275,29 +275,30 @@ impl<'a> SavedRegisterHook<'a> {
     /// # }
     /// ```
     pub fn into_hook(self) -> Hook<'a> {
-        let this = std::mem::ManuallyDrop::new(self);
-        // SAFETY: `this` is never used or dropped again, so each field is
-        // moved out once; `retired` only frees its buffer, leaking the
-        // detours, and the cell keeps the current one.
-        unsafe {
-            drop(std::ptr::read(&this.retired));
-            std::ptr::read(&this.hook)
-        }
+        self.hook
     }
 
-    /// Drop the hook and free every detour it has had, the current one
-    /// included. Later calls, if the hook is still applied, pass straight
-    /// through to the original.
+    /// Give the hook up for good, as dropping it does: if it is applied,
+    /// calls keep running the detour for the rest of the process, and its
+    /// code and detours stay allocated. Says so at the call site, where a
+    /// bare drop or `mem::forget` doesn't.
+    pub fn leak(self) {}
+
+    /// Remove the hook if it is applied, then free every detour it has had
+    /// and give its code back to the arena.
+    ///
+    /// If removing it fails, nothing is freed and the hook stays applied, as
+    /// if it had been [leaked](Self::leak).
     ///
     /// # Safety
-    /// No call to the hooked function may be running a detour of this hook,
-    /// nor start one while this runs: remove the hook, then make sure every
-    /// call that entered it has returned.
-    pub unsafe fn free_detour_quiescent(mut self) {
-        let current = self
-            .cell
-            .current
-            .swap(std::ptr::null_mut(), Ordering::AcqRel);
+    /// As for [`Hook::release_quiescent`]: no call to the hooked function
+    /// may be inside the hook (its trampoline, a detour, or the original
+    /// function a detour called), nor enter it while this runs.
+    pub unsafe fn release_quiescent(mut self) -> Result<()> {
+        unsafe { self.hook.remove_hook()? };
+        // SAFETY: nothing runs the hook's code, the only reader of the cell.
+        let cell = unsafe { Box::from_raw(self.cell.as_ptr()) };
+        let current = cell.current.load(Ordering::Acquire);
         for detour in self
             .retired
             .drain(..)
@@ -305,6 +306,7 @@ impl<'a> SavedRegisterHook<'a> {
         {
             unsafe { free_detour(detour) };
         }
+        unsafe { self.hook.release_quiescent() }
     }
 }
 
@@ -389,25 +391,9 @@ impl<'a> DerefMut for SavedRegisterHook<'a> {
     }
 }
 
-/// Converts into a bare [`Hook`], **leaking** its detours so the hook keeps
-/// working without the wrapper (the detour can then no longer be swapped).
+/// As [`SavedRegisterHook::into_hook`].
 impl<'a> From<SavedRegisterHook<'a>> for Hook<'a> {
     fn from(hook: SavedRegisterHook<'a>) -> Hook<'a> {
-        // Skip the `Drop`, which would make calls pass through; the detours
-        // (and the retired list) are deliberately leaked.
-        let mut hook = std::mem::ManuallyDrop::new(hook);
-        std::mem::take(&mut hook.retired);
-        unsafe { std::ptr::read(&hook.hook) }
-    }
-}
-
-impl Drop for SavedRegisterHook<'_> {
-    fn drop(&mut self) {
-        // Dropping doesn't remove the hook (as with a raw `Hook`). Point the
-        // cell at nothing, so later calls pass straight through, and leak
-        // the detours: a call may still be running one.
-        self.cell
-            .current
-            .store(std::ptr::null_mut(), Ordering::Release);
+        hook.into_hook()
     }
 }

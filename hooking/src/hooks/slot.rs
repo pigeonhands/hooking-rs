@@ -24,6 +24,9 @@ use crate::error::{HookingError, Result};
 ///   table, shared by every object of that class.
 /// - [`create`](Self::create): any other slot.
 ///
+/// Dropping it changes nothing, as for every hook: see
+/// [`Hook`](super::Hook#dropping).
+///
 /// ```no_run
 /// use std::ffi::c_void;
 /// use std::ptr::NonNull;
@@ -41,6 +44,7 @@ use crate::error::{HookingError, Result};
 /// unsafe { hook.remove_hook() }.unwrap();
 /// ```
 #[derive(Debug)]
+#[must_use = "a dropped hook stays as it is, applied or not, and can no longer be removed; keep it, or call `leak`"]
 pub struct SlotHook {
     slot: NonNull<*const c_void>,
     original: NonNull<c_void>,
@@ -184,6 +188,20 @@ impl SlotHook {
             self.applied = false;
         }
         Ok(())
+    }
+
+    /// Give the hook up for good, as dropping it does: if it is applied,
+    /// the slot keeps pointing at the destination.
+    pub fn leak(self) {}
+
+    /// Remove the hook if it is applied. A slot hook allocates nothing, so
+    /// there is nothing more to free; this is the same call every hook type
+    /// has.
+    ///
+    /// # Safety
+    /// As for [`remove_hook`](Self::remove_hook).
+    pub unsafe fn release_quiescent(mut self) -> Result<()> {
+        unsafe { self.remove_hook() }
     }
 
     /// The hook's pointer swap, for a batch to make with others.

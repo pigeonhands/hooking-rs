@@ -119,7 +119,7 @@ fn a_guarded_closure_hook_is_removed_and_keeps_its_closure() {
     // A call may still be running a removed hook's closure, so it is kept
     // until the caller says none is.
     assert_eq!(std::sync::Arc::strong_count(&captured), 2);
-    unsafe { hook.free_detour_quiescent() };
+    unsafe { hook.release_quiescent().unwrap() };
     assert_eq!(std::sync::Arc::strong_count(&captured), 1);
 }
 

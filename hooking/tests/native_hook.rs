@@ -271,7 +271,8 @@ fn typed_detours_get_a_typed_original() {
     let runs = ADD_RUNS.load(Ordering::SeqCst);
     assert_eq!(call_add(2, 3), 50);
     assert_eq!(ADD_RUNS.load(Ordering::SeqCst), runs + 1);
-    unsafe { hook.free_detour_quiescent() };
+    // Applied: releasing it removes it first.
+    unsafe { hook.release_quiescent().unwrap() };
     assert_eq!(call_add(2, 3), 5);
 }
 
@@ -340,23 +341,30 @@ fn a_wrong_return_type_passes_the_call_through() {
     unsafe { hook.remove_hook().unwrap() };
 }
 
+#[inline(never)]
+extern "C" fn dropped_while_applied(a: i32) -> i32 {
+    -black_box(a) ^ black_box(0x3c3c)
+}
+
+/// Dropping an applied hook changes nothing: calls keep running the detour,
+/// also on a thread that calls the function the whole time.
 #[test]
-fn dropping_an_applied_hook_passes_calls_through() {
+fn dropping_an_applied_hook_keeps_its_detour() {
     let _serial = serial();
+    let call = || black_box(dropped_while_applied as extern "C" fn(i32) -> i32)(11);
     let signature = Signature::builder()
         .arg(Type::I32)
         .ret(Type::I32)
         .build()
         .unwrap();
-    let expected = call_negate(11);
+    let expected = call();
     let stop = Arc::new(AtomicBool::new(false));
-    // Another thread calls the function the whole time.
     let hammer = {
         let stop = Arc::clone(&stop);
         std::thread::spawn(move || {
             let mut calls = 0u64;
             while !stop.load(Ordering::Relaxed) {
-                let result = call_negate(11);
+                let result = call();
                 assert!(result == expected || result == 7, "{result}");
                 calls += 1;
             }
@@ -364,16 +372,17 @@ fn dropping_an_applied_hook_passes_calls_through() {
         })
     };
     let mut hook = unsafe {
-        HookBuilder::at(NonNull::new(negate as *mut c_void).unwrap())
+        HookBuilder::at(NonNull::new(dropped_while_applied as *mut c_void).unwrap())
             .detour_native(signature, |_: &NativeCall| Value::I32(7))
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     std::thread::sleep(std::time::Duration::from_millis(20));
-    assert_eq!(call_negate(11), 7);
-    // Applied hook dropped: the patch stays, and calls pass through.
+    assert_eq!(call(), 7);
     drop(hook);
-    assert_eq!(call_negate(11), expected);
+    // Reuse any memory the drop freed.
+    let _churn: Vec<Vec<u8>> = (0..64).map(|_| vec![0xAB; 64]).collect();
+    assert_eq!(call(), 7);
     std::thread::sleep(std::time::Duration::from_millis(20));
     stop.store(true, Ordering::Relaxed);
     assert!(hammer.join().unwrap() > 0);
