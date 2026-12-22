@@ -21,12 +21,12 @@ Function hooking in rust
 
 A library for hooking and intercepting functions in rust for windows and linux, on x86_64 and x86.
 
-The APIs below go from the most convenient to the lowest level. Each free function (`hooking::detour*`, `mini_detour*`, `save_registers*`) is a `Hook` / `MiniHook` constructor followed by `apply_hook`, and each constructor is a `HookBuilder` with the default arena and patcher:
+The APIs below go from the most convenient to the lowest level. Each free function (`hooking::detour*`, `detour_mini*`, `save_registers*`) is a `Hook` / `MiniHook` constructor followed by `apply_hook`, and each constructor is a `HookBuilder` with the default arena and patcher:
 
-- **Typed detours** (x86_64): `hooking::detour(target, |a: u64, b: u64| Some(a + b))` and `hooking::detour_by_name(None, c"strlen", ...)` hook with a closure whose parameter and return types *are* the hooked function's signature, and return the hook already applied. Arguments arrive as Rust values; return `Some(value)` to override the return or `None` to let the original run. An optional leading `call: &Call` parameter runs the original, with the caller's arguments (`call_original_forwarded`, at most once) or new ones (`call_original((a, b))`), or rewrites an argument. `Hook::create_typed` and `Hook::by_name_typed` return the same hook unapplied.
+- **Typed detours** (x86_64): `hooking::detour_typed(target, |a: u64, b: u64| Some(a + b))` and `hooking::detour_typed_by_name(None, c"strlen", ...)` hook with a closure whose parameter and return types *are* the hooked function's signature, and return the hook already applied. Arguments arrive as Rust values; return `Some(value)` to override the return or `None` to let the original run. An optional leading `call: &Call` parameter runs the original, with the caller's arguments (`call_original_forwarded`, at most once) or new ones (`call_original((a, b))`), or rewrites an argument. `Hook::create_typed` and `Hook::by_name_typed` return the same hook unapplied.
 - **Attribute macros**: `#[hook]` and `#[mini_hook]` create the hook when the program starts and generate `enable_hook`/`disable_hook`.
 - **Scoped hooks**: `hook.guard()` (the `Guard` trait, for every kind of hook) applies a hook and returns a `HookGuard` that removes it when dropped; `unguard()` keeps it applied.
-- **Raw detours by name or address**: `hooking::detour_raw(add as *mut u8, double_add as *mut u8, Some(&ADD))` and `hooking::detour_raw_by_name(None, c"labs", my_labs as *mut u8, None)` redirect the target to a function with its signature and return the hook already applied. The detour calls the original through `ADD`, a `static ADD: Original<AddFn>`, which is set before the patch lands so a call racing the install still finds it; reading it is a single load. Pass `None` when the detour never calls the original. `Hook::create` and `Hook::by_name` return the same hook unapplied; `hooking::mini_detour` and `mini_detour_by_name` do the same with a mini hook.
+- **Raw detours by name or address**: `hooking::detour_raw(NonNull::new(add as *mut c_void).unwrap(), NonNull::new(double_add as *mut c_void).unwrap(), Some(&ADD))` and `hooking::detour_raw_by_name(None, c"labs", NonNull::new(my_labs as *mut c_void).unwrap(), None)` redirect the target to a function with its signature and return the hook already applied. The detour calls the original through `ADD`, a `static ADD: Original<AddFn>`, which is set before the patch lands so a call racing the install still finds it; reading it is a single load. Pass `None` when the detour never calls the original. `Hook::create` and `Hook::by_name` return the same hook unapplied; `hooking::detour_mini` and `detour_mini_by_name` do the same with a mini hook.
 - **Call the original**: the overwritten instructions are relocated, so the original function still works while hooked. `hook.original_as::<AddFn>()` gives it as a function pointer. On x86_64, `original_function_ptr` gets it from registers, with no global state.
 - **`HookBuilder`**: a fluent front-end: pick a target (`at`, `by_name`, `in_module`, `symbol`, `pattern(c"game.dll", "48 8B ?? ?? E8")` for the first match of a byte pattern, or `at_offset(c"game.dll", 0x1234)`), optionally an `original(&ORIGINAL)` slot filled before the hook can be applied, then a detour (`typed_detour`, `detour_raw`, `mini`, `save_registers_call`, `save_registers_fn` or `save_registers`).
 - **Signature-aware hooks** (x86_64): give a hook a `Signature` built at runtime (each argument's class and the return class) with `HookBuilder::save_registers_call`. The detour gets a `Call` (arguments by position, typed, in the right register for the platform, the original run at most once) and returns an `Outcome`. This is what typed detours are built on; use it when the signature is only known at runtime.
@@ -34,7 +34,7 @@ The APIs below go from the most convenient to the lowest level. Each free functi
 - **Mini hooks**: hooks without a trampoline, which jump straight to the destination and leave r10/r11 untouched.
 - **`HookKind` trait**: create and manage any kind of hook generically, or keep mixed hooks as `Box<dyn HookKind>`.
 - **Transactions**: `hooking::apply_all` / `remove_all` apply or remove several hooks with the other threads stopped, rolling back on failure.
-- **Pointer-slot hooks**: `SlotHook` swaps a function pointer instead of patching code: a module's import (`SlotHook::import(None, Some(c"libc"), c"getpid", fake as *mut u8)`, its GOT or IAT entry), a vtable entry (`SlotHook::vtable(object, index, detour)`), or any slot (`SlotHook::create`). The swap is one atomic store, and it refuses to overwrite a slot something else changed.
+- **Pointer-slot hooks**: `SlotHook` swaps a function pointer instead of patching code: a module's import (`SlotHook::import(None, Some(c"libc"), c"getpid", NonNull::new(fake as *mut c_void).unwrap())`, its GOT or IAT entry), a vtable entry (`SlotHook::vtable(object, index, detour)`), or any slot (`SlotHook::create`). The swap is one atomic store, and it refuses to overwrite a slot something else changed.
 - **Pluggable memory handling**: choose where hook code lives and how targets are patched.
 
 ## Quick start
@@ -45,7 +45,7 @@ use hooking::Call;
 extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
 
 // Arguments only: Some(value) returns it, None lets the original run.
-let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b))? };
+let mut hook = unsafe { hooking::detour_typed(NonNull::new(add as *mut c_void).unwrap(), |a: u64, b: u64| Some(a * b))? };
 assert_eq!(add(6, 7), 42);
 
 // With the call: run the original, then keep or change what it returned.
@@ -75,7 +75,7 @@ use std::ffi::c_char;
 use hooking::Guard;
 
 let _guard = unsafe {
-    hooking::detour_by_name(None, c"strlen", |s: *const c_char| -> Option<usize> {
+    hooking::detour_typed_by_name(None, c"strlen", |s: *const c_char| -> Option<usize> {
         if s.is_null() { Some(0) } else { None }
     })?
     .guard()?
@@ -121,7 +121,7 @@ applied.
 use hooking::Guard;
 
 {
-    let _guard = unsafe { Hook::create(add as *mut u8, double_add as *mut u8)?.guard()? };
+    let _guard = unsafe { Hook::create(NonNull::new(add as *mut c_void).unwrap(), NonNull::new(double_add as *mut c_void).unwrap())?.guard()? };
     assert_eq!(add(3, 4), 14);
 }
 assert_eq!(add(3, 4), 7); // removed with the guard
@@ -140,7 +140,7 @@ extern "C" fn hooked_multiply(a: u64, b: u64) -> u64 {
     original(a, b) + 1
 }
 
-let mut hook = unsafe { Hook::create(multiply as *mut u8, hooked_multiply as *mut u8)? };
+let mut hook = unsafe { Hook::create(NonNull::new(multiply as *mut c_void).unwrap(), NonNull::new(hooked_multiply as *mut c_void).unwrap())? };
 unsafe { hook.apply_hook()? };
 assert_eq!(multiply(6, 7), 43);
 unsafe { hook.remove_hook()? };
@@ -160,7 +160,7 @@ use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue
 // scale(u64 x, double factor) -> double
 let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
 let mut hook = unsafe {
-    HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| match call.arg(0) {
+    HookBuilder::at(NonNull::new(scale as *mut c_void).unwrap()).detour_save_registers_call(sig, |call| match call.arg(0) {
         // Return a value of our own, without running the original.
         Some(ArgValue::Int(0)) => Outcome::Return(ReturnValue::F64(-1.0)),
         // Rewrite an argument, then let the original run.
@@ -202,7 +202,7 @@ let sig = Signature::builder()
     .ret(Type::Void)
     .build()?;
 let mut hook = unsafe {
-    HookBuilder::at(teleport as *mut u8).native(sig, |call: &NativeCall| {
+    HookBuilder::at(NonNull::new(teleport as *mut c_void).unwrap()).detour_native(sig, |call: &NativeCall| {
         println!("teleport to {:?}", call.args().value(1));
         call.call_original() // or call_original_with(&[..]) with new arguments
     })?
@@ -214,7 +214,7 @@ let add_one = |original: &TypedFunction<(i32, i32), i32>, a: i32, b: i32| -> i32
     let sum = unsafe { original.call((a, b)) };
     sum + 1
 };
-let hook = unsafe { hooking::native_detour(add as *mut u8, add_one)? };
+let hook = unsafe { hooking::detour_native_typed(NonNull::new(add as *mut c_void).unwrap(), add_one)? };
 ```
 
 A detour that panics, or returns a value of the wrong type, passes the call through. Dropping
@@ -246,10 +246,10 @@ extern "C" fn dispatch(original: usize, int_regs: *mut u64, sse_regs: *mut [u8; 
     }
 }
 
-let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch)? };
+let mut hook = unsafe { Hook::create_save_registers(NonNull::new(scale as *mut c_void).unwrap(), dispatch)? };
 ```
 
-Or with a closure: `HookBuilder::at(scale as *mut u8).save_registers_fn(|d: Dispatch| ...)`.
+Or with a closure: `HookBuilder::at(NonNull::new(scale as *mut c_void).unwrap()).detour_save_registers_fn(|d: Dispatch| ...)`.
 
 A `SavedRegisterHook`'s detour can be swapped with `set_detour` / `set_dispatch` while the
 function is being called on other threads. A replaced closure isn't freed, as a call that read it
@@ -290,7 +290,7 @@ unsafe { offset_getpid::enable_hook()? };
 Or without the macro:
 
 ```rust
-let mut hook = unsafe { MiniHook::create(roll_dice as *mut u8, loaded_dice as *mut u8)? };
+let mut hook = unsafe { MiniHook::create(NonNull::new(roll_dice as *mut c_void).unwrap(), NonNull::new(loaded_dice as *mut c_void).unwrap())? };
 let original = hook.original_function(); // store it where loaded_dice can read it
 unsafe { hook.apply_hook()? };
 ```
@@ -303,7 +303,7 @@ constructors and their operations (`apply_hook`, `remove_hook`, `original_functi
 
 ```rust
 fn create<H: HookKind>(target: GreetFn, detour: GreetFn) -> H {
-    unsafe { H::create(target as *mut u8, detour as *mut u8).unwrap() }
+    unsafe { H::create(NonNull::new(target as *mut c_void).unwrap(), NonNull::new(detour as *mut c_void).unwrap()).unwrap() }
 }
 
 let mut hooks: Vec<Box<dyn HookKind>> = vec![
@@ -368,7 +368,7 @@ static ARENA: SealedArena = SealedArena::new();
 static PATCHER: ProtectPatcher = ProtectPatcher::new();
 
 let writer = HookWriter::new(&ARENA).with_patcher(&PATCHER);
-let mut hook = unsafe { writer.create_hook(target, destination)? };
+let mut hook = unsafe { writer.create(target, destination)? };
 unsafe { hook.apply_hook()? };
 ```
 

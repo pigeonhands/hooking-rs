@@ -67,18 +67,6 @@ fn hooks_apply_and_remove_together_while_called() {
 struct Unappliable;
 
 impl HookKind for Unappliable {
-    unsafe fn create(_: *mut u8, _: *mut u8) -> Result<Self> {
-        Ok(Self)
-    }
-
-    unsafe fn by_name(
-        _: Option<&core::ffi::CStr>,
-        _: &core::ffi::CStr,
-        _: *mut u8,
-    ) -> Result<Self> {
-        Ok(Self)
-    }
-
     fn target(&self) -> NonNull<c_void> {
         NonNull::dangling()
     }
@@ -141,7 +129,9 @@ fn a_batch_applies_and_removes_without_stopping_threads() {
     common::for_each_writer(|writer| {
         let mut hook = common::hook(writer, &batched::HOOKABLE);
         let mut mini = common::mini_hook(writer, &batched_mini::HOOKABLE);
-        let mut pointer = unsafe { hooking::SlotHook::create(slot, two as *mut u8) }.unwrap();
+        let mut pointer =
+            unsafe { hooking::SlotHook::create(slot, NonNull::new(two as *mut c_void).unwrap()) }
+                .unwrap();
 
         unsafe { hooking::apply_batch(&mut [&mut hook, &mut mini, &mut pointer]).unwrap() };
         assert!(hook.is_applied() && mini.is_applied() && pointer.is_applied());
@@ -162,7 +152,9 @@ fn a_batch_applies_and_removes_without_stopping_threads() {
 #[test]
 fn a_failed_batch_removes_the_hooks_it_applied() {
     let slot = NonNull::from(Box::leak(Box::new(one as *const c_void)));
-    let mut pointer = unsafe { hooking::SlotHook::create(slot, two as *mut u8) }.unwrap();
+    let mut pointer =
+        unsafe { hooking::SlotHook::create(slot, NonNull::new(two as *mut c_void).unwrap()) }
+            .unwrap();
     let error = unsafe { hooking::apply_batch(&mut [&mut pointer, &mut Unappliable]) }.unwrap_err();
     assert!(matches!(error, HookingError::NotHooked), "{error}");
     assert!(!pointer.is_applied());
@@ -185,8 +177,8 @@ fn a_patch_over_a_call_is_refused_while_threads_are_stopped() {
     let target = function_of(&[0xE8, 0, 0, 0, 0]);
     let writer = HookWriter::from_static();
     let destination = NonNull::new(detour as *mut c_void).unwrap();
-    let mut hook = unsafe { writer.create_mini_hook(target, destination) }.unwrap();
-    if hook.data.patch_data.len() == 5 {
+    let mut hook = unsafe { writer.create_mini(target, destination) }.unwrap();
+    if hook.patch_len() == 5 {
         // The call ends the patch: nothing returns into it.
         unsafe { hooking::apply_all(&mut [&mut hook]).unwrap() };
         unsafe { hooking::remove_all(&mut [&mut hook]).unwrap() };
@@ -198,15 +190,9 @@ fn a_patch_over_a_call_is_refused_while_threads_are_stopped() {
         // A destination out of near range makes the patch longer than the call.
         let patcher = hooking::patch::ProtectPatcher::new();
         let patcher: &'static hooking::patch::ProtectPatcher = Box::leak(Box::new(patcher));
-        hooking::Hook::new(
-            hooking::HookData {
-                patch_data: vec![0x90; 8],
-                original_instructions: std::slice::from_raw_parts(target.as_ptr().cast(), 8)
-                    .to_vec(),
-                ..writer.write_hook_table(target, destination).unwrap()
-            },
-            patcher,
-        )
+        let replaced = std::slice::from_raw_parts(target.as_ptr().cast::<u8>(), 8).to_vec();
+        let data = writer.write_hook_table(target, destination).unwrap();
+        hooking::Hook::new(data.with_patch(vec![0x90; 8], replaced), patcher)
     };
     let error = unsafe { hooking::apply_all(&mut [&mut far]) }.unwrap_err();
     assert!(

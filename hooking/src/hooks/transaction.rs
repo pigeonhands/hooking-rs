@@ -139,7 +139,8 @@ impl<'hook> BatchChange<'hook> {
 ///
 /// ```no_run
 /// use hooking::{Hook, HookKind, MiniHook};
-/// # let (a, b, hook_a, hook_b) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+/// # let a = std::ptr::NonNull::<std::ffi::c_void>::dangling();
+/// # let (b, hook_a, hook_b) = (a, a, a);
 /// let mut first = unsafe { Hook::create(a, hook_a) }.unwrap();
 /// let mut second = unsafe { MiniHook::create(b, hook_b) }.unwrap();
 /// unsafe { hooking::apply_all(&mut [&mut first, &mut second]) }.unwrap();
@@ -179,7 +180,8 @@ pub unsafe fn remove_all(hooks: &mut [&mut dyn HookKind]) -> Result<()> {
 ///
 /// ```no_run
 /// use hooking::{Hook, HookKind};
-/// # let (a, hook_a) = (std::ptr::null_mut(), std::ptr::null_mut());
+/// # let a = std::ptr::NonNull::<std::ffi::c_void>::dangling();
+/// # let hook_a = a;
 /// let mut hooks: Vec<Hook> = Vec::new();
 /// # hooks.push(unsafe { Hook::create(a, hook_a) }.unwrap());
 /// let mut every: Vec<&mut dyn HookKind> =

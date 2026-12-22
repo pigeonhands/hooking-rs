@@ -46,7 +46,7 @@ fn main() {
     let writer = HookWriter::new(&ARENA).with_patcher(&PATCHER);
     let mut hook = unsafe {
         writer
-            .create_hook(
+            .create(
                 NonNull::new(greet as *mut _).unwrap(),
                 NonNull::new(hooked_greet as *mut _).unwrap(),
             )

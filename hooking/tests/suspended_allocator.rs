@@ -125,7 +125,8 @@ fn nothing_is_allocated_while_threads_are_stopped() {
     common::for_each_writer(|writer| {
         let mut hook = common::hook(writer, &first::HOOKABLE);
         let mut mini = common::mini_hook(writer, &second::HOOKABLE);
-        let mut pointer = unsafe { SlotHook::create(slot, two as *mut u8) }.unwrap();
+        let mut pointer =
+            unsafe { SlotHook::create(slot, NonNull::new(two as *mut c_void).unwrap()) }.unwrap();
         for _ in 0..8 {
             unsafe { hooking::apply_all(&mut [&mut hook, &mut mini, &mut pointer]).unwrap() };
             assert_eq!(call(first::HOOKABLE.function, 3, 20), expected.0 + 1);

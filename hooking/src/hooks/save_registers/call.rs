@@ -4,11 +4,15 @@
 //! [`DispatchResult`] by the return class.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
 //! # #[inline(never)] extern "C" fn scale(a: u64, x: f32) -> f32 { a as f32 * x }
 //! let sig = Signature::new([ArgClass::Int, ArgClass::F32], ReturnClass::F32);
+//! let scale = NonNull::new(scale as *mut c_void).unwrap();
 //! let mut hook = unsafe {
-//!     HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| {
+//!     HookBuilder::at(scale).detour_save_registers_call(sig, |call| {
 //!         if let Some(ArgValue::F32(x)) = call.arg(1) {
 //!             call.set_arg(1, ArgValue::F32(x * 2.0)).unwrap(); // double x
 //!         }
@@ -23,6 +27,8 @@
 //! ```
 
 use std::cell::Cell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use super::Dispatch;
 use super::signature::{ArgClass, ArgSlot, ReturnClass, Signature};
@@ -185,7 +191,7 @@ impl std::error::Error for ArgError {}
 /// One call of a hooked function, as a [`Signature`] describes it: read and
 /// rewrite its arguments, and run the original.
 pub struct Call<'a> {
-    original: usize,
+    original: NonNull<c_void>,
     regs: &'a SavedRegs,
     signature: &'a Signature,
     result: Cell<Option<ReturnValue>>,
@@ -199,7 +205,7 @@ impl<'a> Call<'a> {
     /// `original` and `regs` must be those of a save-registers dispatch that
     /// is still running, and `signature` must describe the hooked function.
     pub unsafe fn from_saved_regs(
-        original: usize,
+        original: NonNull<c_void>,
         regs: &'a SavedRegs,
         signature: &'a Signature,
     ) -> Self {
@@ -211,8 +217,8 @@ impl<'a> Call<'a> {
         }
     }
 
-    /// The original-function stub address.
-    pub fn original(&self) -> usize {
+    /// The hook's original function.
+    pub fn original(&self) -> NonNull<c_void> {
         self.original
     }
 

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use crate::error::Result;
 use crate::hooks::HookWriter;
+use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::hook::Hook;
 use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
 use crate::hooks::save_registers::signature::Signature;
@@ -17,8 +18,8 @@ use super::{DispatchResult, SaveRegsEntry, SavedRegs, SavedRegsDispatch, raw_ent
 
 /// The saved argument registers of one hooked call, handed to a closure detour.
 pub struct Dispatch<'a> {
-    /// The original-function stub address (stable per hook).
-    pub original: usize,
+    /// The hook's original function, to call or to tell hooks apart by.
+    pub original: NonNull<c_void>,
     /// The saved integer and SSE argument registers, readable and writable.
     pub regs: &'a SavedRegs,
 }
@@ -63,7 +64,7 @@ impl Detour {
 /// `*const F`. A panic in the closure passes the call through to the
 /// original, as it can't unwind into the hooked code.
 extern "C" fn closure_entry<F>(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
@@ -95,7 +96,7 @@ struct DetourCell {
 /// `data` is its `DetourCell`, which names the detour to run (or none, to
 /// pass through).
 extern "C" fn cell_entry(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
@@ -110,9 +111,11 @@ extern "C" fn cell_entry(
     }
 }
 
-/// A save-registers hook, as returned by [`HookBuilder::save_registers`](crate::HookBuilder::save_registers) (a raw
-/// dispatch — no allocation, `detour` is `None`) and
-/// [`HookBuilder::save_registers_fn`](crate::HookBuilder::save_registers_fn) (a closure it owns).
+/// A save-registers hook, as returned by
+/// [`HookBuilder::detour_save_registers`](crate::HookBuilder::detour_save_registers)
+/// (a raw dispatch) and
+/// [`HookBuilder::detour_save_registers_fn`](crate::HookBuilder::detour_save_registers_fn)
+/// (a closure it owns).
 ///
 /// The hook's code reaches its detour through a cell, so swapping the
 /// detour ([`set_detour`](Self::set_detour), [`set_dispatch`](Self::set_dispatch))
@@ -132,11 +135,16 @@ extern "C" fn cell_entry(
 /// [`set_dispatch`](Self::set_dispatch) / [`set_detour`](Self::set_detour).
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::{Dispatch, DispatchResult, HookBuilder};
 /// # extern "C" fn target(a: u64) -> u64 { a }
+/// let target = NonNull::new(target as *mut c_void).unwrap();
 /// let mut hook = unsafe {
-///     HookBuilder::at(target as *mut u8)
-///         .save_registers_fn(|d: Dispatch| DispatchResult::OverrideInt(d.regs.read_int(0) + 1))
+///     HookBuilder::at(target).detour_save_registers_fn(|d: Dispatch| {
+///         DispatchResult::OverrideInt(d.regs.read_int(0) + 1)
+///     })
 /// }
 /// .unwrap();
 /// unsafe { hook.apply_hook().unwrap() }; // via Deref to Hook
@@ -200,14 +208,14 @@ impl<'a> SavedRegisterHook<'a> {
     ///
     /// # Safety
     /// `dispatch` must handle the target's calling convention (as for
-    /// [`HookBuilder::save_registers`](crate::HookBuilder::save_registers)).
+    /// [`HookBuilder::detour_save_registers`](crate::HookBuilder::detour_save_registers)).
     pub unsafe fn set_dispatch(&mut self, dispatch: SavedRegsDispatch) -> Result<()> {
         self.swap(Detour::raw(dispatch));
         Ok(())
     }
 
     /// Replace the detour with a [`Call`] detour reading calls through
-    /// `signature`, as [`HookBuilder::save_registers_call`](crate::HookBuilder::save_registers_call)
+    /// `signature`, as [`HookBuilder::detour_save_registers_call`](crate::HookBuilder::detour_save_registers_call)
     /// installs. Takes effect on the next call, as
     /// [`set_dispatch`](Self::set_dispatch) does. Fails, keeping the current
     /// detour, if an argument is passed on the stack.
@@ -228,7 +236,7 @@ impl<'a> SavedRegisterHook<'a> {
     ///
     /// # Safety
     /// The closure must handle the hooked function's calls (as for
-    /// [`HookBuilder::save_registers_fn`](crate::HookBuilder::save_registers_fn)).
+    /// [`HookBuilder::detour_save_registers_fn`](crate::HookBuilder::detour_save_registers_fn)).
     pub unsafe fn set_detour<F>(&mut self, detour: F) -> Result<()>
     where
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
@@ -244,13 +252,17 @@ impl<'a> SavedRegisterHook<'a> {
     ///
     /// ```no_run
     /// # #[cfg(target_arch = "x86_64")] {
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::{DispatchResult, Hook};
     /// # extern "C" fn target(a: u64) -> u64 { a }
-    /// # extern "C" fn dispatch(_: usize, _: *mut u64, _: *mut [u8; 16]) -> DispatchResult {
+    /// # extern "C" fn dispatch(_: NonNull<c_void>, _: *mut u64, _: *mut [u8; 16]) -> DispatchResult {
     /// #     DispatchResult::Passthrough
     /// # }
+    /// let target = NonNull::new(target as *mut c_void).unwrap();
     /// let hook: Hook<'static> =
-    ///     unsafe { Hook::create_save_registers(target as *mut u8, dispatch) }.unwrap().into_hook();
+    ///     unsafe { Hook::create_save_registers(target, dispatch) }.unwrap().into_hook();
     /// # }
     /// ```
     pub fn into_hook(self) -> Hook<'a> {
@@ -294,6 +306,65 @@ impl<'a> SavedRegisterHook<'a> {
 unsafe fn free_detour(detour: *mut Detour) {
     let detour = unsafe { Box::from_raw(detour) };
     unsafe { (detour.free)(detour.data) };
+}
+
+crate::hooks::kind::hook_kind_by_inherent_methods!(SavedRegisterHook<'_>, field hook);
+
+impl Hook<'static> {
+    /// Like [`Hook::create`], but the trampoline saves all argument registers
+    /// (integer and SSE) before calling `dispatch` with pointers to the saved
+    /// state. The caller doesn't need to know the target's signature — the
+    /// dispatch function reads and writes arguments through
+    /// [`SavedRegs`] and signals the outcome through [`DispatchResult`].
+    ///
+    /// `dispatch` receives the hook's original function as its first
+    /// argument; each hook stores its own dispatch, so several targets can be
+    /// hooked independently. For a higher-level detour that takes (and owns) a
+    /// Rust closure instead of a raw function, see
+    /// [`HookBuilder::detour_save_registers_fn`].
+    ///
+    /// ```no_run
+    /// # use std::ffi::c_void;
+    /// # use std::ptr::NonNull;
+    /// # use hooking::hooks::{Hook, SavedRegs, DispatchResult};
+    /// extern "C" fn my_dispatch(
+    ///     original: NonNull<c_void>,
+    ///     int_regs: *mut u64,
+    ///     sse_regs: *mut [u8; 16],
+    /// ) -> DispatchResult {
+    ///     let regs = SavedRegs { int_regs, sse_regs };
+    ///     // Inspect regs.read_int(0) for the first integer argument, etc.
+    ///     // Return Passthrough to call the original:
+    ///     DispatchResult::passthrough()
+    /// }
+    ///
+    /// # let target = NonNull::dangling();
+    /// let mut hook = unsafe { Hook::create_save_registers(target, my_dispatch) }.unwrap();
+    /// unsafe { hook.apply_hook() }.unwrap();
+    /// ```
+    ///
+    /// # Safety
+    /// `target` must point to the start of a function.
+    pub unsafe fn create_save_registers(
+        target: NonNull<c_void>,
+        dispatch: SavedRegsDispatch,
+    ) -> Result<SavedRegisterHook<'static>> {
+        unsafe { HookBuilder::at(target).detour_save_registers(dispatch) }
+    }
+
+    /// Like [`Hook::create_save_registers`], on the exported function
+    /// `symbol` in `module`, or in any loaded module when `module` is `None`.
+    ///
+    /// # Safety
+    /// `symbol` must name a function, and `dispatch` must handle its calling
+    /// convention.
+    pub unsafe fn create_save_registers_by_name(
+        module: Option<&std::ffi::CStr>,
+        symbol: &std::ffi::CStr,
+        dispatch: SavedRegsDispatch,
+    ) -> Result<SavedRegisterHook<'static>> {
+        unsafe { HookBuilder::symbol(module, symbol).detour_save_registers(dispatch) }
+    }
 }
 
 impl<'a> Deref for SavedRegisterHook<'a> {

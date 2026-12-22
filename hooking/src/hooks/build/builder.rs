@@ -1,13 +1,17 @@
-//! The ergonomic hook API: [`HookBuilder`] for configuring a hook fluently, and
-//! the high-level closure-based save-registers hooks ([`SavedRegisterHook`]),
-//! layered over the raw [`SavedRegsDispatch`](crate::hooks::SavedRegsDispatch) ABI.
+//! [`HookBuilder`]: where to hook, which original slot to fill and which
+//! writer to use, then the kind of detour.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::HookBuilder;
 //! # extern "C" fn target(a: u64) -> u64 { a }
 //! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+//! let target = NonNull::new(target as *mut c_void).unwrap();
+//! let detour = NonNull::new(detour as *mut c_void).unwrap();
 //! // Pick a target, then a detour kind:
-//! let mut hook = unsafe { HookBuilder::at(target as *mut u8).detour_raw(detour as *mut u8) }.unwrap();
+//! let mut hook = unsafe { HookBuilder::at(target).detour_raw(detour) }.unwrap();
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
@@ -34,8 +38,9 @@ use crate::hooks::save_registers::{
 /// What a [`HookBuilder`] places a hook on: a resolved address, a symbol to
 /// resolve (optionally within a named module), the first match of a byte
 /// pattern in a module, or an offset into a module.
+#[derive(Debug, Clone, Copy)]
 enum Target<'t> {
-    Address(*mut u8),
+    Address(NonNull<c_void>),
     Symbol {
         module: Option<&'t CStr>,
         symbol: &'t CStr,
@@ -54,9 +59,7 @@ impl Target<'_> {
     /// Resolve to the function address to hook.
     unsafe fn resolve(&self) -> Result<NonNull<c_void>> {
         match *self {
-            Target::Address(addr) => {
-                NonNull::new(addr as *mut c_void).ok_or(HookingError::InvalidTarget(addr as usize))
-            }
+            Target::Address(target) => Ok(target),
             Target::Symbol { module, symbol } => crate::hooks::find_symbol(module, symbol),
             Target::Pattern { module, pattern } => {
                 let name = crate::hooks::module_name(module)?;
@@ -86,42 +89,54 @@ impl Target<'_> {
 
 /// Fluently configures and installs a hook.
 ///
-/// Pick a target with [`at`](Self::at), [`by_name`](Self::by_name),
-/// [`in_module`](Self::in_module), [`symbol`](Self::symbol),
+/// Pick a target with [`at`](Self::at), [`symbol`](Self::symbol),
 /// [`pattern`](Self::pattern) or [`at_offset`](Self::at_offset), optionally a
 /// custom [`writer`](Self::with_writer) and an [`original`](Self::original)
-/// slot to fill, then a terminal that chooses the detour kind:
-/// [`detour_raw`](Self::detour_raw) (a raw destination), [`mini`](Self::mini)
-/// (a raw destination, no trampoline), or — on x86-64 —
-/// [`typed_detour`](Self::typed_detour) (a closure whose types are the
-/// signature), [`save_registers_call`](Self::save_registers_call) (a closure
-/// over a runtime [`Signature`]), [`save_registers_fn`](Self::save_registers_fn)
-/// (a closure over the raw registers) or [`save_registers`](Self::save_registers)
-/// (a raw signature-agnostic dispatch).
+/// slot to fill, then a terminal that chooses the detour kind. Every
+/// terminal is `detour_` and the kind, and returns the hook unapplied:
+/// [`detour_raw`](Self::detour_raw) (a raw destination),
+/// [`detour_mini`](Self::detour_mini) (a raw destination, no trampoline),
+/// or — on x86-64 — [`detour_typed`](Self::detour_typed) (a closure whose
+/// types are the signature),
+/// [`detour_save_registers_call`](Self::detour_save_registers_call) (a
+/// closure over a runtime [`Signature`]),
+/// [`detour_save_registers_fn`](Self::detour_save_registers_fn) (a closure
+/// over the raw registers) or
+/// [`detour_save_registers`](Self::detour_save_registers) (a raw
+/// signature-agnostic dispatch).
 ///
 /// ```no_run
-/// # use core::ffi::CStr;
 /// # use hooking::HookBuilder;
 /// # #[cfg(target_arch = "x86_64")] {
 /// let hook = unsafe {
-///     HookBuilder::by_name(c"getenv")
-///         .save_registers_fn(|d| {
-///             println!("getenv called, first arg = {:#x}", d.regs.read_int(0));
-///             hooking::DispatchResult::Passthrough
-///         })
+///     HookBuilder::symbol(None, c"getenv").detour_save_registers_fn(|d| {
+///         println!("getenv called, first arg = {:#x}", d.regs.read_int(0));
+///         hooking::DispatchResult::Passthrough
+///     })
 /// }
 /// .unwrap();
 /// # }
 /// ```
+#[derive(Clone, Copy)]
 pub struct HookBuilder<'t, 'w> {
     target: Target<'t>,
     writer: HookWriter<'w>,
     original: Option<&'t dyn OriginalSlot>,
 }
 
+impl std::fmt::Debug for HookBuilder<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookBuilder")
+            .field("target", &self.target)
+            .field("writer", &self.writer)
+            .field("fills_original", &self.original.is_some())
+            .finish()
+    }
+}
+
 impl<'t> HookBuilder<'t, 'static> {
     /// Hook the function at `target`, using the default arena and patcher.
-    pub fn at(target: *mut u8) -> Self {
+    pub fn at(target: NonNull<c_void>) -> Self {
         Self::new(Target::Address(target))
     }
 
@@ -131,16 +146,6 @@ impl<'t> HookBuilder<'t, 'static> {
             writer: HookWriter::from_static(),
             original: None,
         }
-    }
-
-    /// Hook the exported function `symbol`, resolved in any loaded module.
-    pub fn by_name(symbol: &'t CStr) -> Self {
-        Self::symbol(None, symbol)
-    }
-
-    /// Hook the exported function `symbol` resolved within `module`.
-    pub fn in_module(module: &'t CStr, symbol: &'t CStr) -> Self {
-        Self::symbol(Some(module), symbol)
     }
 
     /// Hook the exported function `symbol`, resolved in `module`, or in any
@@ -155,11 +160,15 @@ impl<'t> HookBuilder<'t, 'static> {
     /// when a terminal installs the hook.
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::HookBuilder;
     /// # extern "C" fn detour() {}
+    /// let detour = NonNull::new(detour as *mut c_void).unwrap();
     /// let hook = unsafe {
     ///     HookBuilder::pattern(c"game.dll", "40 53 48 83 EC 20 8B D9 E8 ?? ?? ?? ??")
-    ///         .detour_raw(detour as *mut u8)
+    ///         .detour_raw(detour)
     /// };
     /// ```
     pub fn pattern(module: &'t CStr, pattern: &'t str) -> Self {
@@ -187,6 +196,9 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// made, before it can be applied, so a detour never finds it unset.
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::{HookBuilder, Original};
     ///
     /// static ORIGINAL: Original<extern "C" fn(u64) -> u64> = Original::new();
@@ -195,10 +207,10 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     ///     let original = unsafe { ORIGINAL.get() };
     ///     original(a) + 1
     /// }
-    /// let mut hook = unsafe {
-    ///     HookBuilder::at(target as *mut u8).original(&ORIGINAL).mini(detour as *mut u8)
-    /// }
-    /// .unwrap();
+    /// let target = NonNull::new(target as *mut c_void).unwrap();
+    /// let detour = NonNull::new(detour as *mut c_void).unwrap();
+    /// let mut hook =
+    ///     unsafe { HookBuilder::at(target).original(&ORIGINAL).detour_mini(detour) }.unwrap();
     /// unsafe { hook.apply_hook().unwrap() };
     /// ```
     pub fn original(self, original: &'t dyn OriginalSlot) -> Self {
@@ -211,7 +223,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// Fill the [`original`](Self::original) slot, if one was given.
     fn record_original(&self, original_function: NonNull<c_void>) {
         if let Some(slot) = self.original {
-            slot.set_original(original_function.as_ptr());
+            slot.set_original(Some(original_function));
         }
     }
 
@@ -221,11 +233,9 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// # Safety
     /// The target must be a function at least as long as the patch, and
     /// `destination` must match its signature and calling convention.
-    pub unsafe fn detour_raw(self, destination: *mut u8) -> Result<Hook<'w>> {
+    pub unsafe fn detour_raw(self, destination: NonNull<c_void>) -> Result<Hook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let destination = NonNull::new(destination as *mut c_void)
-            .ok_or(HookingError::InvalidDestination(destination as usize))?;
-        let hook = unsafe { self.writer.create_hook(target, destination)? };
+        let hook = unsafe { self.writer.create(target, destination)? };
         self.record_original(hook.original_function());
         Ok(hook)
     }
@@ -236,11 +246,12 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// # Safety
     /// The target must be a function at least as long as the patch, and
     /// `destination` must match its signature and calling convention.
-    pub unsafe fn mini(self, destination: *mut u8) -> Result<crate::hooks::MiniHook<'w>> {
+    pub unsafe fn detour_mini(
+        self,
+        destination: NonNull<c_void>,
+    ) -> Result<crate::hooks::MiniHook<'w>> {
         let target = unsafe { self.target.resolve()? };
-        let destination = NonNull::new(destination as *mut c_void)
-            .ok_or(HookingError::InvalidDestination(destination as usize))?;
-        let hook = unsafe { self.writer.create_mini_hook(target, destination)? };
+        let hook = unsafe { self.writer.create_mini(target, destination)? };
         self.record_original(hook.original_function());
         Ok(hook)
     }
@@ -253,7 +264,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// # Safety
     /// The target must point to the start of a function.
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn save_registers(
+    pub unsafe fn detour_save_registers(
         self,
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'w>> {
@@ -271,7 +282,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// # Safety
     /// The target must point to the start of a function.
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn save_registers_fn<F>(self, detour: F) -> Result<SavedRegisterHook<'w>>
+    pub unsafe fn detour_save_registers_fn<F>(self, detour: F) -> Result<SavedRegisterHook<'w>>
     where
         F: Fn(Dispatch) -> DispatchResult + Send + Sync + 'static,
     {
@@ -286,15 +297,19 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// `signature`: it gets a [`Call`] (typed arguments, the original run at
     /// most once) and returns an [`Outcome`], which is turned into the
     /// [`DispatchResult`] by the return class. The hook owns the closure, as
-    /// with [`save_registers_fn`](Self::save_registers_fn).
+    /// with [`detour_save_registers_fn`](Self::detour_save_registers_fn).
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::{ArgClass, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
     /// # #[inline(never)] extern "C" fn target(a: u64) -> f64 { a as f64 }
     /// let sig = Signature::new([ArgClass::Int], ReturnClass::F64);
+    /// let target = NonNull::new(target as *mut c_void).unwrap();
     /// let hook = unsafe {
-    ///     HookBuilder::at(target as *mut u8)
-    ///         .save_registers_call(sig, |_| Outcome::Return(ReturnValue::F64(0.5)))
+    ///     HookBuilder::at(target)
+    ///         .detour_save_registers_call(sig, |_| Outcome::Return(ReturnValue::F64(0.5)))
     /// }
     /// .unwrap();
     /// ```
@@ -307,7 +322,7 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
     /// The target must point to the start of a function, and `signature` must
     /// describe it.
     #[cfg(target_arch = "x86_64")]
-    pub unsafe fn save_registers_call<F>(
+    pub unsafe fn detour_save_registers_call<F>(
         self,
         signature: Signature,
         detour: F,
@@ -316,6 +331,6 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         F: Fn(&Call) -> Outcome + Send + Sync + 'static,
     {
         registers_only(&signature)?;
-        unsafe { self.save_registers_fn(call_detour(signature, detour)) }
+        unsafe { self.detour_save_registers_fn(call_detour(signature, detour)) }
     }
 }

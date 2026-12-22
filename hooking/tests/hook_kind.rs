@@ -1,6 +1,9 @@
 //! `HookKind` works the same for every kind of hook, through generics and
 //! trait objects.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -47,8 +50,18 @@ fn call(f: BinaryFn) -> u64 {
 
 /// Create any kind of hook through the trait, and store its original
 /// function where `detour` reads it.
-fn create<H: HookKind>(function: BinaryFn, detour: BinaryFn, original: &AtomicUsize) -> H {
-    let hook = unsafe { H::create(function as *mut u8, detour as *mut u8).unwrap() };
+fn create<H: hooking::CreateHook>(
+    function: BinaryFn,
+    detour: BinaryFn,
+    original: &AtomicUsize,
+) -> H {
+    let hook = unsafe {
+        H::create(
+            NonNull::new(function as *mut c_void).unwrap(),
+            NonNull::new(detour as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
     original.store(
         hook.original_function().as_ptr() as usize,
         Ordering::Release,

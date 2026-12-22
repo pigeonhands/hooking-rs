@@ -1,5 +1,8 @@
 //! `Guard::guard` / `HookGuard`: a hook removed when its guard is dropped.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::hint::black_box;
 use std::sync::{Mutex, MutexGuard};
 
@@ -26,7 +29,13 @@ fn call(a: u64) -> u64 {
 }
 
 fn hook() -> Hook<'static> {
-    unsafe { Hook::create(target as *mut u8, plus_one as *mut u8) }.unwrap()
+    unsafe {
+        Hook::create(
+            NonNull::new(target as *mut c_void).unwrap(),
+            NonNull::new(plus_one as *mut c_void).unwrap(),
+        )
+    }
+    .unwrap()
 }
 
 #[test]
@@ -73,7 +82,13 @@ fn remove_returns_the_removed_hook() {
 #[test]
 fn guards_any_hook_kind() {
     let _serial = serial();
-    let mini = unsafe { MiniHook::create(target as *mut u8, plus_one as *mut u8) }.unwrap();
+    let mini = unsafe {
+        MiniHook::create(
+            NonNull::new(target as *mut c_void).unwrap(),
+            NonNull::new(plus_one as *mut c_void).unwrap(),
+        )
+    }
+    .unwrap();
     let guards: Vec<Box<dyn std::any::Any>> = vec![Box::new(unsafe { mini.guard() }.unwrap())];
     assert_eq!(call(1), 2);
     drop(guards);
@@ -89,8 +104,8 @@ fn a_guarded_closure_hook_is_removed_and_keeps_its_closure() {
     let held = captured.clone();
     let sig = Signature::new([ArgClass::Int], ReturnClass::Int);
     let guard = unsafe {
-        HookBuilder::at(target as *mut u8)
-            .save_registers_call(sig, move |_| {
+        HookBuilder::at(NonNull::new(target as *mut c_void).unwrap())
+            .detour_save_registers_call(sig, move |_| {
                 let _ = &held;
                 Outcome::Return(ReturnValue::Int(7))
             })
@@ -117,8 +132,8 @@ fn a_guarded_hook_is_reachable_mutably() {
     let _serial = serial();
     let sig = || Signature::new([ArgClass::Int], ReturnClass::Int);
     let mut guard = unsafe {
-        HookBuilder::at(target as *mut u8)
-            .save_registers_call(sig(), |_| Outcome::Return(ReturnValue::Int(7)))
+        HookBuilder::at(NonNull::new(target as *mut c_void).unwrap())
+            .detour_save_registers_call(sig(), |_| Outcome::Return(ReturnValue::Int(7)))
             .unwrap()
             .guard()
     }

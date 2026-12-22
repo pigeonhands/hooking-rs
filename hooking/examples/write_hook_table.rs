@@ -1,7 +1,7 @@
 use core::ptr::NonNull;
 use std::sync::OnceLock;
 
-use hooking::{HookData, HookWriter};
+use hooking::HookWriter;
 
 type AddFn = extern "C" fn(a: i32, b: i32) -> i32;
 
@@ -24,24 +24,21 @@ unsafe extern "C" fn hook(a: i32, b: i32) -> i32 {
 
 fn main() {
     let hook_writer = HookWriter::from_static();
-    let hook = unsafe {
+    // Write the hook's code into the arena, without patching the target.
+    let data = unsafe {
         hook_writer
-            .create_hook(
+            .write_hook_table(
                 NonNull::new(add_two_numbers_together as *mut _).unwrap(),
                 NonNull::new(hook as *mut _).unwrap(),
             )
             .unwrap()
     };
-    let original: AddFn = unsafe { std::mem::transmute(hook.original_function().as_ptr()) };
+    let original: AddFn = unsafe { std::mem::transmute(data.original_function().as_ptr()) };
     ORIGINAL_ADD.set(original).unwrap();
-
-    let HookData {
-        trampoline_data, ..
-    } = hook.data;
 
     println!("about to run hook");
 
-    // The hook isn't applied, so call its trampoline directly.
-    let trampoline: AddFn = unsafe { std::mem::transmute(trampoline_data.as_ptr()) };
+    // Nothing is patched, so call the hook's trampoline directly.
+    let trampoline: AddFn = unsafe { std::mem::transmute(data.trampoline().as_ptr()) };
     trampoline(6, 7);
 }

@@ -4,13 +4,16 @@
 //! as the error.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{Hook, error::HookingError};
-//! # extern "C" fn target(a: u64) -> u64 { a }
-//! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
-//! match unsafe { Hook::create(target as *mut u8, detour as *mut u8) } {
+//! # extern "C" fn detour(a: i64) -> i64 { a + 1 }
+//! let detour = NonNull::new(detour as *mut c_void).unwrap();
+//! match unsafe { Hook::create_by_name(None, c"labs", detour) } {
 //!     Ok(_hook) => { /* apply it */ }
-//!     Err(HookingError::InvalidTarget(_)) => eprintln!("target was null"),
-//!     Err(e) => eprintln!("hook failed: {e}"),
+//!     Err(HookingError::MemoryError(error)) => eprintln!("labs wasn't found: {error}"),
+//!     Err(error) => eprintln!("hook failed: {error}"),
 //! }
 //! ```
 
@@ -137,13 +140,6 @@ pub enum HookingError {
     /// failure is a [`MemoryError`](Self::MemoryError) instead).
     #[error(transparent)]
     Stubbing(stubbing::Error),
-
-    /// A native hook was asked for without the signature it is made from:
-    /// use [`HookBuilder::native`](crate::HookBuilder::native).
-    #[cfg(feature = "native")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "native")))]
-    #[error("a native hook is made from a signature: use HookBuilder::native")]
-    NeedsSignature,
 
     /// Building a native hook's callback or original from its signature
     /// failed.

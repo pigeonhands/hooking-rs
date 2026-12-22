@@ -49,10 +49,10 @@ mod windows {
 
     pub fn main() {
         let mut hook = unsafe {
-            Hook::by_name(
+            Hook::create_by_name(
                 Some(c"user32.dll"),
                 c"MessageBoxA",
-                hook_destination as *mut _,
+                std::ptr::NonNull::new(hook_destination as *mut std::ffi::c_void).unwrap(),
             )
             .unwrap()
         };

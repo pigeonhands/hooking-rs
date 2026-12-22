@@ -2,7 +2,7 @@
 //! hook in a `static` and drive it. Not meant to be used directly.
 
 use crate::error::{HookingError, Result};
-use crate::{Hook, HookKind};
+use crate::{CreateHook, Hook, HookKind};
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -58,17 +58,18 @@ pub type StaticHookGuard<H = Hook<'static>> = MutexGuard<'static, H>;
 /// where panicking would abort the program.
 ///
 /// # Safety
-/// As for [`HookKind::by_name`].
-pub unsafe fn init_hook<H: HookKind>(
+/// As for [`CreateHook::create_by_name`].
+pub unsafe fn init_hook<H: CreateHook>(
     static_hook: &StaticHook<H>,
     module: Option<&CStr>,
     symbol: &CStr,
-    destination: *mut u8,
+    destination: NonNull<c_void>,
 ) {
-    let initialized = unsafe { H::by_name(module, symbol, destination) }.map(|hook| Initialized {
-        original_function: hook.original_function(),
-        hook: Mutex::new(hook),
-    });
+    let initialized =
+        unsafe { H::create_by_name(module, symbol, destination) }.map(|hook| Initialized {
+            original_function: hook.original_function(),
+            hook: Mutex::new(hook),
+        });
 
     if static_hook.0.set(initialized).is_err() {
         panic!("hook {symbol:?} was initialized twice");
@@ -191,7 +192,7 @@ mod tests {
                 &HOOK,
                 None,
                 c"hooking_no_such_symbol_5f1c",
-                detour as *mut u8,
+                NonNull::new(detour as *mut c_void).unwrap(),
             )
         };
         assert!(original_function(&HOOK).is_none());

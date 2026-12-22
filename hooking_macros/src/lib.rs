@@ -282,7 +282,8 @@ fn expand(attr: TokenStream, item: TokenStream, kind: Kind) -> TokenStream {
 
             #[::hooking::__macro_support::ctor::ctor(unsafe, crate_path = ::hooking::__macro_support::ctor)]
             fn #ctor_name() {
-                let ptr = super::#func_name as *mut u8;
+                let ptr = ::core::ptr::NonNull::new(super::#func_name as *mut ::core::ffi::c_void)
+                    .expect("a function has an address");
 
                 unsafe { ::hooking::__macro_support::init_hook(&__HOOK, #target_lib, #target_method, ptr) };
             }

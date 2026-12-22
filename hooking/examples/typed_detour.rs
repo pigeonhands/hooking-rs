@@ -1,20 +1,23 @@
 //! Typed detours: the closure's parameter and return types are the hooked
 //! function's signature, so arguments arrive as ordinary Rust values.
 //!
-//! - `hooking::detour(target, |a: u64, b: u64| ...)` hooks by address and
+//! - `hooking::detour_typed(target, |a: u64, b: u64| ...)` hooks by address and
 //!   applies the hook.
 //! - A leading `call: &Call` parameter gives the call itself: run the original
 //!   with the caller's arguments (at most once) or with new ones
 //!   (`call.call_original((a, b))`), or rewrite an argument.
 //! - `Some(value)` returns `value`; `None` lets the original run, or returns
 //!   what `call.call_original_forwarded()` already got.
-//! - `hooking::detour_by_name(None, c"symbol", ...)` hooks an exported function.
+//! - `hooking::detour_typed_by_name(None, c"symbol", ...)` hooks an exported function.
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.
+
 #[cfg(target_arch = "x86_64")]
 mod example {
+    use std::ffi::c_void;
     use std::hint::black_box;
+    use std::ptr::NonNull;
 
     use hooking::{Call, Guard};
 
@@ -40,9 +43,12 @@ mod example {
         // Arguments only: answer some calls, and let the rest through.
         let bias = 100;
         let mut hook = unsafe {
-            hooking::detour(add as *mut u8, move |a: u64, b: u64| {
-                if a == 0 { None } else { Some(a + b + bias) }
-            })
+            hooking::detour_typed(
+                NonNull::new(add as *mut c_void).unwrap(),
+                move |a: u64, b: u64| {
+                    if a == 0 { None } else { Some(a + b + bias) }
+                },
+            )
         }
         .expect("hook add");
         println!("args only:     add(2, 3) = {}", call_add(2, 3));
@@ -84,9 +90,10 @@ mod example {
         // hook so it's removed when the guard is dropped.
         {
             let _guard = unsafe {
-                hooking::detour(area as *mut u8, |width: f32, height: f32| {
-                    Some(width * height * 2.0)
-                })
+                hooking::detour_typed(
+                    NonNull::new(area as *mut c_void).unwrap(),
+                    |width: f32, height: f32| Some(width * height * 2.0),
+                )
                 .unwrap()
                 .guard()
             }
@@ -101,7 +108,7 @@ mod example {
         {
             let labs = black_box(libc::labs as unsafe extern "C" fn(i64) -> i64);
             let mut hook = unsafe {
-                hooking::detour_by_name(None, c"labs", |n: i64| -> Option<i64> {
+                hooking::detour_typed_by_name(None, c"labs", |n: i64| -> Option<i64> {
                     if n == -1 { Some(1000) } else { None }
                 })
             }

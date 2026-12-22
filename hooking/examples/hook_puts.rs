@@ -1,3 +1,6 @@
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::ffi::CStr;
 use std::sync::OnceLock;
 
@@ -21,7 +24,14 @@ unsafe extern "C" fn hooked_puts(s: *const i8) {
 }
 
 fn main() {
-    let mut hook = unsafe { Hook::by_name(None, c"puts", hooked_puts as *mut u8).unwrap() };
+    let mut hook = unsafe {
+        Hook::create_by_name(
+            None,
+            c"puts",
+            NonNull::new(hooked_puts as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
     let original: PutsFn = unsafe { std::mem::transmute(hook.original_function().as_ptr()) };
     ORIGINAL_PUTS.set(original).unwrap();
 

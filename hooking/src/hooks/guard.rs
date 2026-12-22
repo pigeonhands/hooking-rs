@@ -3,13 +3,18 @@
 //! [`Guard::guard`] applies any hook and hands back its guard:
 //!
 //! ```
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{Guard, Hook};
 //! #[inline(never)]
 //! extern "C" fn target(a: u64) -> u64 { std::hint::black_box(a) }
 //! extern "C" fn detour(a: u64) -> u64 { a + 1 }
 //! let call = std::hint::black_box(target as extern "C" fn(u64) -> u64);
 //! {
-//!     let hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//!     let target = NonNull::new(target as *mut c_void).unwrap();
+//!     let detour = NonNull::new(detour as *mut c_void).unwrap();
+//!     let hook = unsafe { Hook::create(target, detour) }.unwrap();
 //!     let _guard = unsafe { hook.guard() }.unwrap();
 //!     assert_eq!(call(1), 2); // `target` runs `detour`
 //! } // the guard is dropped: the hook is removed
@@ -68,16 +73,19 @@ impl<H> HookGuard<H> {
     /// as a shared handle to one.
     ///
     /// ```
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
     /// use std::sync::{Arc, Mutex};
+    ///
     /// use hooking::{Hook, HookGuard};
     /// #[inline(never)]
     /// extern "C" fn target(a: u64) -> u64 { std::hint::black_box(a) }
     /// extern "C" fn detour(a: u64) -> u64 { a + 1 }
     /// let call = std::hint::black_box(target as extern "C" fn(u64) -> u64);
     ///
-    /// let shared = Arc::new(Mutex::new(
-    ///     unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap(),
-    /// ));
+    /// let target = NonNull::new(target as *mut c_void).unwrap();
+    /// let detour = NonNull::new(detour as *mut c_void).unwrap();
+    /// let shared = Arc::new(Mutex::new(unsafe { Hook::create(target, detour) }.unwrap()));
     /// let guard = unsafe {
     ///     HookGuard::apply_with(
     ///         shared.clone(),

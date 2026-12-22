@@ -1,7 +1,5 @@
-//! Writing hook tables into the arena: [`HookWriter`] and the low-level
-//! `create_hook` / `write_hook_table` machinery.
+//! Writing hooks into an arena: [`HookWriter`].
 
-use core::ffi;
 use core::ptr::NonNull;
 use std::ffi::c_void;
 
@@ -12,8 +10,7 @@ use crate::patch::{DefaultPatcher, PatchWriter};
 use stubbing::arch::HostArch;
 use stubbing::stub::{Ptr, Stub};
 
-use crate::hooks::PlacedCode;
-use crate::hooks::hook::{Hook, HookData};
+use crate::hooks::hook::{Hook, HookCode, HookData};
 #[cfg(target_arch = "x86_64")]
 use crate::hooks::save_registers::save_registers_trampoline;
 
@@ -29,23 +26,28 @@ static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
 /// Hand it to [`HookBuilder::with_writer`](crate::HookBuilder::with_writer)
 /// for every kind of hook and target. The writer's own methods are the
 /// primitives underneath, on an already-resolved target:
-/// [`create_hook`](Self::create_hook), [`create_mini_hook`](Self::create_mini_hook)
-/// and [`write_hook_table`](Self::write_hook_table).
+/// [`create`](Self::create), [`create_mini`](Self::create_mini) and
+/// [`write_hook_table`](Self::write_hook_table).
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::{HookBuilder, HookWriter, arena::SealedArena, patch::ProtectPatcher};
-/// # extern "C" fn target(a: u64) -> u64 { a }
-/// # extern "C" fn detour(a: u64) -> u64 { a + 1 }
+/// # extern "C" fn detour(a: i64) -> i64 { a + 1 }
 /// let (arena, patcher) = (SealedArena::new(), ProtectPatcher::new());
 /// let writer = HookWriter::new(&arena).with_patcher(&patcher);
+/// let detour = NonNull::new(detour as *mut c_void).unwrap();
 /// let mut hook = unsafe {
-///     HookBuilder::by_name(c"labs").with_writer(writer).detour_raw(detour as *mut u8)
+///     HookBuilder::symbol(None, c"labs").with_writer(writer).detour_raw(detour)
 /// }
 /// .unwrap();
 /// ```
 ///
 /// ```no_run
-/// use core::ptr::NonNull;
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::{HookWriter, arena::SealedArena};
 ///
 /// # extern "C" fn target(a: u64) -> u64 { a }
@@ -54,15 +56,15 @@ static DEFAULT_PATCHER: DefaultPatcher = DefaultPatcher::new();
 /// let arena = SealedArena::new();
 /// let writer = HookWriter::new(&arena);
 /// let mut hook = unsafe {
-///     writer.create_hook(
-///         NonNull::new(target as *mut _).unwrap(),
-///         NonNull::new(detour as *mut _).unwrap(),
+///     writer.create(
+///         NonNull::new(target as *mut c_void).unwrap(),
+///         NonNull::new(detour as *mut c_void).unwrap(),
 ///     )
 /// }
 /// .unwrap();
 /// unsafe { hook.apply_hook().unwrap() };
 /// ```
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct HookWriter<'a> {
     pub(in crate::hooks) arena: &'a dyn CodeArena,
     pub(in crate::hooks) patcher: &'a dyn PatchWriter,
@@ -103,7 +105,8 @@ impl<'a> HookWriter<'a> {
     ) -> Result<Hook<'a>> {
         let destination = NonNull::new(save_registers_trampoline as *mut c_void)
             .expect("function pointer is not null");
-        unsafe { self.create_hook_ctx(target, destination, Some(context)) }
+        let data = unsafe { self.write_hook_table_ctx(target, destination, Some(context))? };
+        Ok(Hook::new(data, self.patcher))
     }
 
     /// Like [`Hook::create`], but uses this writer's arena and patcher.
@@ -112,24 +115,13 @@ impl<'a> HookWriter<'a> {
     /// `target` must point to the start of a function that is at least as
     /// long as the patch, and `destination` must be a function with the same
     /// signature and calling convention as `target`.
-    pub unsafe fn create_hook(
+    pub unsafe fn create(
         &self,
         target: NonNull<c_void>,
         destination: NonNull<c_void>,
     ) -> Result<Hook<'a>> {
-        unsafe { self.create_hook_ctx(target, destination, None) }
-    }
-
-    /// Like [`create_hook`](Self::create_hook), with an optional per-hook
-    /// save-registers context (entry-fn + data pointers) baked into the table.
-    unsafe fn create_hook_ctx(
-        &self,
-        target: NonNull<c_void>,
-        destination: NonNull<c_void>,
-        context: Option<[usize; 2]>,
-    ) -> Result<Hook<'a>> {
-        let hook_data = unsafe { self.write_hook_table_ctx(target, destination, context)? };
-        Ok(Hook::new(hook_data, self.patcher))
+        let data = unsafe { self.write_hook_table(target, destination)? };
+        Ok(Hook::new(data, self.patcher))
     }
 
     /// Write a hook's trampoline and relocated original instructions into
@@ -137,14 +129,14 @@ impl<'a> HookWriter<'a> {
     ///
     /// # Safety
     /// `target` must point to the start of a function that is at least as
-    /// long as the patch, and `destination_fn` must be a function with the same
+    /// long as the patch, and `destination` must be a function with the same
     /// signature and calling convention as `target`.
     pub unsafe fn write_hook_table(
         &self,
-        target: NonNull<ffi::c_void>,
-        destination_fn: NonNull<ffi::c_void>,
+        target: NonNull<c_void>,
+        destination: NonNull<c_void>,
     ) -> Result<HookData<'a>> {
-        unsafe { self.write_hook_table_ctx(target, destination_fn, None) }
+        unsafe { self.write_hook_table_ctx(target, destination, None) }
     }
 
     /// Like [`write_hook_table`](Self::write_hook_table), but bakes an optional
@@ -152,20 +144,20 @@ impl<'a> HookWriter<'a> {
     /// original, reachable from a save-registers dispatch at `original - 16`.
     unsafe fn write_hook_table_ctx(
         &self,
-        target: NonNull<ffi::c_void>,
-        destination_fn: NonNull<ffi::c_void>,
+        target: NonNull<c_void>,
+        destination: NonNull<c_void>,
         context: Option<[usize; 2]>,
     ) -> Result<HookData<'a>> {
         let target_address = target.as_ptr() as usize;
         let target_code = unsafe { decodable_code(target) };
-        let destination = destination_fn.as_ptr() as usize;
+        let destination = destination.as_ptr() as usize;
 
         // trampoline | [context: entry, data] | original | address of original
         //
         // A save-registers dispatch reads the context just before the
         // relocated original (`original - 16`), and the trampoline reads the
         // original's address from the last slot.
-        let mut stub = Stub::<HostArch, HookingError>::new().near(target_address as u64);
+        let mut stub = Stub::<HostArch, HookingError>::new().near_ptr(target.cast());
         let trampoline = stub.code_part();
         if let Some([entry_fn, data]) = context {
             stub.data(Ptr(entry_fn as u64));
@@ -186,13 +178,16 @@ impl<'a> HookWriter<'a> {
         });
 
         let placed = stub.place(self.arena)?;
-        let patch_data = asm::patch(target_address, placed.addr(trampoline))?;
+        let patch_bytes = asm::patch(target_address, placed.addr(trampoline))?;
         Ok(HookData {
-            symbol_address: target,
-            trampoline_data: PlacedCode::of(&placed, trampoline),
-            original_fn_call_stub_data: PlacedCode::of(&placed, original),
-            original_instructions: target_code[..patch_data.len()].to_vec(),
-            patch_data,
+            target,
+            original_bytes: target_code[..patch_bytes.len()].to_vec(),
+            patch_bytes,
+            code: HookCode {
+                placed,
+                trampoline,
+                original,
+            },
         })
     }
 }

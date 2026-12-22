@@ -1,10 +1,15 @@
 //! Hooks without a trampoline: the target jumps straight to the destination.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::MiniHook;
 //! # extern "C" fn target(a: u64) -> u64 { a }
 //! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
-//! let mut hook = unsafe { MiniHook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! let target = NonNull::new(target as *mut c_void).unwrap();
+//! let detour = NonNull::new(detour as *mut c_void).unwrap();
+//! let mut hook = unsafe { MiniHook::create(target, detour) }.unwrap();
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
@@ -12,15 +17,15 @@ use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
 use super::HookWriter;
-use super::PlacedCode;
 use super::build::builder::HookBuilder;
 use super::build::writer::decodable_code;
+use super::original::function_pointer;
 use crate::asm;
 use crate::error::{HookingError, Result};
 use crate::patch::Patch;
 use stubbing::arch::HostArch;
 use stubbing::os::in_near_range;
-use stubbing::stub::Stub;
+use stubbing::stub::{Part, Placed, Stub};
 
 /// A [`Hook`](super::Hook) without a trampoline: the target jumps straight
 /// to the destination.
@@ -35,34 +40,12 @@ use stubbing::stub::Stub;
 /// jump and memory when `original_function_ptr` isn't needed.
 #[derive(Debug)]
 pub struct MiniHook<'a> {
-    /// The hook's placed code and patch (see [`MiniHookData`]).
-    pub data: MiniHookData<'a>,
+    placed: Placed<'a>,
+    /// A jump to the destination, when the patch can't reach it itself.
+    thunk: Option<Part>,
+    original: Part,
     patch: Patch<'a>,
 }
-
-/// The parts of a built [`MiniHook`]: its placed code (borrowed from the arena
-/// for `'a`) and the patch over the target.
-#[derive(Debug)]
-pub struct MiniHookData<'a> {
-    /// Address of the hooked function — where the patch is written.
-    pub symbol_address: NonNull<c_void>,
-    /// A jump to the destination, placed in the arena near the target when
-    /// the destination is out of rel32 range of it. `None` when the target
-    /// jumps straight to the destination.
-    pub thunk_data: Option<PlacedCode<'a>>,
-    /// The instructions the patch overwrites, relocated, then a jump back to
-    /// the rest of the target.
-    pub original_fn_call_stub_data: PlacedCode<'a>,
-    /// The jump written over the target.
-    pub patch_data: Vec<u8>,
-    /// The bytes the patch overwrites.
-    pub original_instructions: Vec<u8>,
-}
-
-// The hooked function's address, which any thread may call or patch
-// through the hook's patcher.
-unsafe impl Send for MiniHookData<'_> {}
-unsafe impl Sync for MiniHookData<'_> {}
 
 impl MiniHook<'static> {
     /// Create a mini hook on `symbol` in `module`, or in any loaded module
@@ -70,32 +53,57 @@ impl MiniHook<'static> {
     ///
     /// # Safety
     /// As for [`MiniHook::create`], with `symbol` naming the target.
-    pub unsafe fn by_name(
+    pub unsafe fn create_by_name(
         module: Option<&CStr>,
         symbol: &CStr,
-        destination: *mut u8,
+        destination: NonNull<c_void>,
     ) -> Result<Self> {
-        let builder = match module {
-            Some(module) => HookBuilder::in_module(module, symbol),
-            None => HookBuilder::by_name(symbol),
-        };
-        unsafe { builder.mini(destination) }
+        unsafe { HookBuilder::symbol(module, symbol).detour_mini(destination) }
     }
 
     /// Create a mini hook on `target` using the default arena and patcher.
     ///
     /// # Safety
     /// As for [`Hook::create`](super::Hook::create).
-    pub unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        unsafe { HookBuilder::at(target).mini(destination) }
+    pub unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
+        unsafe { HookBuilder::at(target).detour_mini(destination) }
     }
 }
 
 impl<'a> MiniHook<'a> {
+    /// The hooked function.
+    pub fn target(&self) -> NonNull<c_void> {
+        self.patch.target().cast()
+    }
+
+    /// How many bytes at [`target`](Self::target) applying the hook
+    /// overwrites.
+    pub fn patch_len(&self) -> usize {
+        self.patch.bytes().len()
+    }
+
+    /// The jump applying the hook writes over the start of the target.
+    pub fn patch_bytes(&self) -> &[u8] {
+        self.patch.bytes()
+    }
+
+    /// The target's own bytes, which removing the hook writes back.
+    pub fn original_bytes(&self) -> &[u8] {
+        self.patch.original()
+    }
+
+    /// The jump to the destination placed in the arena near the target,
+    /// when the destination is out of the patch's reach. `None` when the
+    /// target jumps straight to the destination.
+    pub fn thunk(&self) -> Option<NonNull<c_void>> {
+        self.thunk
+            .map(|thunk| self.placed.part_ptr(thunk).cast::<c_void>())
+    }
+
     /// The hooked function's original code, relocated so it can still be
     /// called while the hook is applied.
     pub fn original_function(&self) -> NonNull<c_void> {
-        self.data.original_fn_call_stub_data.as_non_null()
+        self.placed.part_ptr(self.original).cast()
     }
 
     /// The hooked function's original code as a function pointer of type
@@ -105,13 +113,7 @@ impl<'a> MiniHook<'a> {
     /// `F` must be a function pointer with the hooked function's signature
     /// and calling convention.
     pub unsafe fn original_as<F: Copy>(&self) -> F {
-        const {
-            assert!(
-                size_of::<F>() == size_of::<*const c_void>(),
-                "the original is a function pointer"
-            )
-        };
-        unsafe { std::mem::transmute_copy(&self.original_function().as_ptr()) }
+        unsafe { function_pointer(self.original_function()) }
     }
 
     /// Whether the hook is currently applied.
@@ -150,7 +152,7 @@ impl<'a> HookWriter<'a> {
     ///
     /// # Safety
     /// As for [`MiniHook::create`].
-    pub unsafe fn create_mini_hook(
+    pub unsafe fn create_mini(
         &self,
         target: NonNull<c_void>,
         destination: NonNull<c_void>,
@@ -162,7 +164,7 @@ impl<'a> HookWriter<'a> {
 
         // [thunk jumping on to the destination, when the patch can't reach
         // it] | relocated original
-        let mut stub = Stub::<HostArch, HookingError>::new().near(target_address as u64);
+        let mut stub = Stub::<HostArch, HookingError>::new().near_ptr(target.cast());
         let thunk = (!near).then(|| stub.code_part());
         let original = stub.code_part();
         if let Some(thunk) = thunk {
@@ -183,24 +185,13 @@ impl<'a> HookWriter<'a> {
 
         let placed = stub.place(self.arena)?;
         let jump_to = thunk.map_or(destination, |thunk| placed.addr(thunk));
-        let patch_data = asm::patch(target_address, jump_to)?;
-        let thunk_data = thunk.map(|thunk| PlacedCode::of(&placed, thunk));
-        let original_instructions = target_code[..patch_data.len()].to_vec();
-
-        let patch = Patch::with_original(
-            self.patcher,
-            target.cast(),
-            patch_data.clone(),
-            original_instructions.clone(),
-        );
+        let patch_bytes = asm::patch(target_address, jump_to)?;
+        let original_bytes = target_code[..patch_bytes.len()].to_vec();
+        let patch = Patch::with_original(self.patcher, target.cast(), patch_bytes, original_bytes);
         Ok(MiniHook {
-            data: MiniHookData {
-                symbol_address: target,
-                thunk_data,
-                original_fn_call_stub_data: PlacedCode::of(&placed, original),
-                patch_data,
-                original_instructions,
-            },
+            placed,
+            thunk,
+            original,
             patch,
         })
     }

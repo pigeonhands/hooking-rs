@@ -4,9 +4,12 @@
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.
+
 #[cfg(target_arch = "x86_64")]
 mod example {
+    use std::ffi::c_void;
     use std::hint::black_box;
+    use std::ptr::NonNull;
 
     use hooking::{Dispatch, DispatchResult, HookBuilder};
 
@@ -17,7 +20,7 @@ mod example {
     }
 
     /// A raw dispatch that lets the original run unchanged.
-    extern "C" fn passthrough(_: usize, _: *mut u64, _: *mut [u8; 16]) -> DispatchResult {
+    extern "C" fn passthrough(_: NonNull<c_void>, _: *mut u64, _: *mut [u8; 16]) -> DispatchResult {
         DispatchResult::Passthrough
     }
 
@@ -31,9 +34,11 @@ mod example {
         // A closure detour. The returned `SavedRegisterHook` owns the closure and
         // derefs to `Hook`, so `apply_hook` works directly.
         let mut hook = unsafe {
-            HookBuilder::at(add as *mut u8).save_registers_fn(move |d: Dispatch| {
-                DispatchResult::OverrideInt(d.regs.read_int(0) + d.regs.read_int(1) + bias)
-            })
+            HookBuilder::at(NonNull::new(add as *mut c_void).unwrap()).detour_save_registers_fn(
+                move |d: Dispatch| {
+                    DispatchResult::OverrideInt(d.regs.read_int(0) + d.regs.read_int(1) + bias)
+                },
+            )
         }
         .expect("install closure hook");
         unsafe { hook.apply_hook().unwrap() };

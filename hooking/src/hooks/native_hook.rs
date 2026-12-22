@@ -6,16 +6,20 @@
 //! supports, on x86 as well as x86-64.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{HookBuilder, NativeCall};
 //! use native::{Signature, Type, Value};
 //!
 //! # #[inline(never)] extern "C" fn clamp(value: i32, low: i32, high: i32) -> i32 { value.clamp(low, high) }
+//! let clamp = NonNull::new(clamp as *mut c_void).unwrap();
 //! let signature = Signature::builder()
 //!     .args([Type::I32, Type::I32, Type::I32])
 //!     .ret(Type::I32)
 //!     .build()?;
 //! let mut hook = unsafe {
-//!     HookBuilder::at(clamp as *mut u8).native(signature, |call: &NativeCall| {
+//!     HookBuilder::at(clamp).detour_native(signature, |call: &NativeCall| {
 //!         if call.args().get::<i32>(0) < 0 {
 //!             return Value::I32(0); // don't run the original
 //!         }
@@ -41,10 +45,9 @@ use native::{
     TypedFunction, Value,
 };
 
-use crate::error::{HookingError, Result};
+use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::hook::Hook;
-use crate::hooks::kind::HookKind;
 
 /// One call of a function hooked by a native detour: its arguments, and the
 /// original to call.
@@ -87,7 +90,8 @@ impl<'a> NativeCall<'a> {
     }
 
     /// Run the original with the arguments this call was made with, writing
-    /// its result to `ret`: what a [`native_raw`](HookBuilder::native_raw)
+    /// its result to `ret`: what a
+    /// [`detour_native_raw`](HookBuilder::detour_native_raw)
     /// detour does to pass a call through.
     ///
     /// # Safety
@@ -134,8 +138,10 @@ where
 }
 
 /// A hook whose detour is a [`native::Callback`]. Made with
-/// [`HookBuilder::native`], [`native_raw`](HookBuilder::native_raw) or
-/// [`native_typed`](HookBuilder::native_typed), or [`native_detour`].
+/// [`HookBuilder::detour_native`],
+/// [`detour_native_raw`](HookBuilder::detour_native_raw) or
+/// [`detour_native_typed`](HookBuilder::detour_native_typed), or
+/// [`detour_native_typed`].
 ///
 /// It derefs to its [`Hook`] for `apply_hook`, `remove_hook` and the rest.
 /// Dropping it doesn't remove the hook (as with a [`Hook`]): calls then pass
@@ -208,7 +214,9 @@ impl<'a> NativeHook<'a> {
                 .signature(signature.clone())
                 .build_raw(dispatch)?
         };
-        let hook = unsafe { builder.detour_raw(callback.as_ptr().cast_mut().cast()) }?;
+        let destination = NonNull::new(callback.as_ptr().cast_mut().cast::<c_void>())
+            .expect("a callback has an address");
+        let hook = unsafe { builder.detour_raw(destination) }?;
         let original = unsafe { Function::builder_at(hook.original_function().as_ptr()) }
             .signature(signature)
             .build()?;
@@ -291,57 +299,7 @@ impl std::fmt::Debug for NativeHook<'_> {
     }
 }
 
-/// A native hook as a [`HookKind`], for [`Guard`](crate::Guard) and
-/// [`apply_all`](crate::apply_all). A native hook is made from a signature,
-/// so [`create`](HookKind::create) and [`by_name`](HookKind::by_name), which
-/// have only a destination, fail: make it with [`HookBuilder::native`].
-impl HookKind for NativeHook<'_> {
-    /// Fails: a native hook needs a signature.
-    unsafe fn create(_target: *mut u8, _destination: *mut u8) -> Result<Self> {
-        Err(needs_signature())
-    }
-
-    /// Fails: a native hook needs a signature.
-    unsafe fn by_name(
-        _module: Option<&CStr>,
-        _symbol: &CStr,
-        _destination: *mut u8,
-    ) -> Result<Self> {
-        Err(needs_signature())
-    }
-
-    fn target(&self) -> NonNull<c_void> {
-        self.hook.data.symbol_address
-    }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        self.hook.original_function()
-    }
-
-    fn patch_len(&self) -> usize {
-        self.hook.data.patch_data.len()
-    }
-
-    fn is_applied(&self) -> bool {
-        self.hook.is_applied()
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { self.hook.apply_hook() }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { self.hook.remove_hook() }
-    }
-
-    fn batch_change(&mut self) -> crate::hooks::BatchChange<'_> {
-        self.hook.batch_change()
-    }
-}
-
-fn needs_signature() -> HookingError {
-    HookingError::NeedsSignature
-}
+crate::hooks::kind::hook_kind_by_inherent_methods!(NativeHook<'_>, field hook);
 
 impl<'w> HookBuilder<'_, 'w> {
     /// Install a hook whose detour gets each call as a [`NativeCall`] read
@@ -355,7 +313,7 @@ impl<'w> HookBuilder<'_, 'w> {
     /// # Safety
     /// The target must be a function at least as long as the patch, and
     /// `signature` (convention included) must describe it.
-    pub unsafe fn native<F>(self, signature: Signature, detour: F) -> Result<NativeHook<'w>>
+    pub unsafe fn detour_native<F>(self, signature: Signature, detour: F) -> Result<NativeHook<'w>>
     where
         F: Fn(&NativeCall<'_>) -> Value + Send + Sync + 'static,
     {
@@ -370,7 +328,7 @@ impl<'w> HookBuilder<'_, 'w> {
             // `ret` holds the return type, which the value has.
             unsafe { value.write_to(ret) };
         };
-        unsafe { self.native_raw(signature, detour) }
+        unsafe { self.detour_native_raw(signature, detour) }
     }
 
     /// Install a hook whose detour gets each call as a [`NativeCall`] and
@@ -381,10 +339,14 @@ impl<'w> HookBuilder<'_, 'w> {
     /// A detour that panics passes the call through to the original.
     ///
     /// # Safety
-    /// As for [`native`](Self::native); and each call of `detour` must write
+    /// As for [`detour_native`](Self::detour_native); and each call of `detour` must write
     /// a value of the return type to the storage it is given (nothing for
     /// `void`).
-    pub unsafe fn native_raw<F>(self, signature: Signature, detour: F) -> Result<NativeHook<'w>>
+    pub unsafe fn detour_native_raw<F>(
+        self,
+        signature: Signature,
+        detour: F,
+    ) -> Result<NativeHook<'w>>
     where
         F: Fn(&NativeCall<'_>, *mut c_void) + Send + Sync + 'static,
     {
@@ -400,22 +362,26 @@ impl<'w> HookBuilder<'_, 'w> {
     /// are the signature, in the host's C convention.
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::HookBuilder;
     /// use native::TypedFunction;
     /// # #[inline(never)] extern "C" fn add(a: i32, b: i32) -> i32 { a + b }
+    /// let add = NonNull::new(add as *mut c_void).unwrap();
     /// let double = |original: &TypedFunction<(i32, i32), i32>, a: i32, b: i32| -> i32 {
     ///     let sum = unsafe { original.call((a, b)) };
     ///     sum * 2
     /// };
-    /// let mut hook = unsafe { HookBuilder::at(add as *mut u8).native_typed(double) }?;
+    /// let mut hook = unsafe { HookBuilder::at(add).detour_native_typed(double) }?;
     /// unsafe { hook.apply_hook()? };
     /// # Ok::<(), hooking::HookingError>(())
     /// ```
     ///
     /// # Safety
-    /// As for [`native`](Self::native), with the closure's types the
+    /// As for [`detour_native`](Self::detour_native), with the closure's types the
     /// target's signature.
-    pub unsafe fn native_typed<Args, R, D>(self, detour: D) -> Result<NativeHook<'w>>
+    pub unsafe fn detour_native_typed<Args, R, D>(self, detour: D) -> Result<NativeHook<'w>>
     where
         Args: NativeArgs + 'static,
         R: NativeType + 'static,
@@ -438,7 +404,7 @@ impl<'w> HookBuilder<'_, 'w> {
 
 /// A closure that is a typed native detour: `|original: &TypedFunction<(A1,
 /// …), R>, a1: A1, …| -> R`, with up to 8 [`NativeType`] arguments. Made a
-/// hook with [`HookBuilder::native_typed`] or [`native_detour`].
+/// hook with [`HookBuilder::detour_native_typed`] or [`detour_native_typed`].
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a typed native detour",
     note = "a typed native detour is a closure \
@@ -494,39 +460,46 @@ native_detours! {
 }
 
 /// Hooks the function at `target` with a typed native detour and applies the
-/// hook: [`HookBuilder::native_typed`] followed by
+/// hook: [`HookBuilder::detour_native_typed`] followed by
 /// [`apply_hook`](Hook::apply_hook).
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use native::TypedFunction;
 /// # #[inline(never)] extern "C" fn add(a: i32, b: i32) -> i32 { a + b }
+/// let add = NonNull::new(add as *mut c_void).unwrap();
 /// let add_one = |original: &TypedFunction<(i32, i32), i32>, a: i32, b: i32| -> i32 {
 ///     let sum = unsafe { original.call((a, b)) };
 ///     sum + 1
 /// };
-/// let hook = unsafe { hooking::native_detour(add as *mut u8, add_one) }?;
+/// let hook = unsafe { hooking::detour_native_typed(add, add_one) }?;
 /// # Ok::<(), hooking::HookingError>(())
 /// ```
 ///
 /// # Safety
-/// As for [`HookBuilder::native_typed`], and as for applying the hook.
-pub unsafe fn native_detour<Args, R, D>(target: *mut u8, detour: D) -> Result<NativeHook<'static>>
+/// As for [`HookBuilder::detour_native_typed`], and as for applying the hook.
+pub unsafe fn detour_native_typed<Args, R, D>(
+    target: NonNull<c_void>,
+    detour: D,
+) -> Result<NativeHook<'static>>
 where
     Args: NativeArgs + 'static,
     R: NativeType + 'static,
     D: NativeDetour<Args, R>,
 {
-    let mut hook = unsafe { HookBuilder::at(target).native_typed(detour)? };
+    let mut hook = unsafe { HookBuilder::at(target).detour_native_typed(detour)? };
     unsafe { hook.apply_hook()? };
     Ok(hook)
 }
 
-/// As [`native_detour`], on the exported function `symbol` in `module`, or
+/// As [`detour_native_typed`], on the exported function `symbol` in `module`, or
 /// in any loaded module for `None`.
 ///
 /// # Safety
-/// As for [`native_detour`].
-pub unsafe fn native_detour_by_name<Args, R, D>(
+/// As for [`detour_native_typed`].
+pub unsafe fn detour_native_typed_by_name<Args, R, D>(
     module: Option<&CStr>,
     symbol: &CStr,
     detour: D,
@@ -536,7 +509,7 @@ where
     R: NativeType + 'static,
     D: NativeDetour<Args, R>,
 {
-    let mut hook = unsafe { HookBuilder::symbol(module, symbol).native_typed(detour)? };
+    let mut hook = unsafe { HookBuilder::symbol(module, symbol).detour_native_typed(detour)? };
     unsafe { hook.apply_hook()? };
     Ok(hook)
 }

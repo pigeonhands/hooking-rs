@@ -12,10 +12,13 @@
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.
+
 #[cfg(target_arch = "x86_64")]
 mod example {
+    use std::ffi::c_void;
     use std::ffi::{CStr, c_char};
     use std::hint::black_box;
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
@@ -56,59 +59,60 @@ mod example {
     pub fn main() {
         // scale(u64 x, double factor) -> double
         let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
-        let mut scale_hook = unsafe {
-            HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| {
-                let (Some(ArgValue::Int(x)), Some(ArgValue::F64(factor))) =
-                    (call.arg(0), call.arg(1))
-                else {
-                    return Outcome::Passthrough;
-                };
-                println!("  detour: scale({x}, {factor})");
-                match x {
-                    // Return a value of our own, without running the original.
-                    0 => {
-                        println!("  returning -1 instead");
-                        Outcome::Return(ReturnValue::F64(-1.0))
-                    }
-                    // Rewrite an argument, then let the original run.
-                    13 => {
-                        println!("  replacing 13 with 12, then passing through");
-                        call.set_arg(0, ArgValue::Int(12)).unwrap();
-                        Outcome::Passthrough
-                    }
-                    // Run the original ourselves and look at its result. Passing
-                    // through afterwards returns that result: the original doesn't
-                    // run a second time.
-                    7 => {
-                        let returned = call.call_original_forwarded_raw();
-                        println!("  the original returned {returned:?}, keeping it");
-                        Outcome::Passthrough
-                    }
-                    // Run the original and change what it returned.
-                    _ => match call.call_original_forwarded_raw() {
-                        ReturnValue::F64(r) => {
-                            println!("  the original returned {r}, adding 0.5");
-                            Outcome::Return(ReturnValue::F64(r + 0.5))
+        let mut scale_hook =
+            unsafe {
+                HookBuilder::at(NonNull::new(scale as *mut c_void).unwrap())
+                    .detour_save_registers_call(sig, |call| {
+                        let (Some(ArgValue::Int(x)), Some(ArgValue::F64(factor))) =
+                            (call.arg(0), call.arg(1))
+                        else {
+                            return Outcome::Passthrough;
+                        };
+                        println!("  detour: scale({x}, {factor})");
+                        match x {
+                            // Return a value of our own, without running the original.
+                            0 => {
+                                println!("  returning -1 instead");
+                                Outcome::Return(ReturnValue::F64(-1.0))
+                            }
+                            // Rewrite an argument, then let the original run.
+                            13 => {
+                                println!("  replacing 13 with 12, then passing through");
+                                call.set_arg(0, ArgValue::Int(12)).unwrap();
+                                Outcome::Passthrough
+                            }
+                            // Run the original ourselves and look at its result. Passing
+                            // through afterwards returns that result: the original doesn't
+                            // run a second time.
+                            7 => {
+                                let returned = call.call_original_forwarded_raw();
+                                println!("  the original returned {returned:?}, keeping it");
+                                Outcome::Passthrough
+                            }
+                            // Run the original and change what it returned.
+                            _ => match call.call_original_forwarded_raw() {
+                                ReturnValue::F64(r) => {
+                                    println!("  the original returned {r}, adding 0.5");
+                                    Outcome::Return(ReturnValue::F64(r + 0.5))
+                                }
+                                _ => Outcome::Passthrough,
+                            },
                         }
-                        _ => Outcome::Passthrough,
-                    },
-                }
-            })
-        }
-        .unwrap();
+                    })
+            }
+            .unwrap();
 
         // greeting(u64 polite) -> const char*: a pointer return, in rax.
         let sig = Signature::new([ArgClass::Int], ReturnClass::Ptr);
         let mut greeting_hook = unsafe {
-            HookBuilder::at(greeting as *mut u8).save_registers_call(sig, |call| {
-                match call.arg(0) {
+            HookBuilder::at(NonNull::new(greeting as *mut c_void).unwrap())
+                .detour_save_registers_call(sig, |call| match call.arg(0) {
                     Some(ArgValue::Int(0)) => {
                         println!("  detour: making greeting(0) polite");
                         Outcome::Return(ReturnValue::Ptr(c"how do you do".as_ptr() as usize))
                     }
                     _ => Outcome::Passthrough,
-                }
-            })
+                })
         }
         .unwrap();
 

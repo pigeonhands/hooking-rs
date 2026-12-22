@@ -25,14 +25,17 @@ use crate::error::{HookingError, Result};
 /// - [`create`](Self::create): any other slot.
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::SlotHook;
 ///
 /// extern "C" fn fake_getpid() -> i32 {
 ///     4242
 /// }
 /// // The main program's own calls to `getpid` go to `fake_getpid`.
-/// let mut hook =
-///     unsafe { SlotHook::import(None, None, c"getpid", fake_getpid as *mut u8) }.unwrap();
+/// let fake_getpid = NonNull::new(fake_getpid as *mut c_void).unwrap();
+/// let mut hook = unsafe { SlotHook::import(None, None, c"getpid", fake_getpid) }.unwrap();
 /// unsafe { hook.apply_hook() }.unwrap();
 /// assert_eq!(std::process::id(), 4242);
 /// unsafe { hook.remove_hook() }.unwrap();
@@ -58,12 +61,13 @@ impl SlotHook {
     /// `slot` must be a function pointer that stays mapped while the hook
     /// exists, and `destination` must have that function's signature and
     /// calling convention.
-    pub unsafe fn create(slot: NonNull<*const c_void>, destination: *mut u8) -> Result<Self> {
+    pub unsafe fn create(
+        slot: NonNull<*const c_void>,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
         if !slot.as_ptr().is_aligned() {
             return Err(HookingError::InvalidTarget(slot.as_ptr() as usize));
         }
-        let destination = NonNull::new(destination.cast::<c_void>())
-            .ok_or(HookingError::InvalidDestination(destination as usize))?;
         let current = unsafe { slot.as_ptr().read() };
         let original = NonNull::new(current.cast_mut())
             .ok_or(HookingError::InvalidTarget(slot.as_ptr() as usize))?;
@@ -87,7 +91,7 @@ impl SlotHook {
         importing_module: Option<&CStr>,
         imported_from: Option<&CStr>,
         symbol: &CStr,
-        destination: *mut u8,
+        destination: NonNull<c_void>,
     ) -> Result<Self> {
         let importing = match importing_module {
             Some(name) => Module::find(super::module_name(name)?)?.info()?,
@@ -110,14 +114,11 @@ impl SlotHook {
     /// `destination` must have entry `index`'s signature and calling
     /// convention (including the object pointer it is passed).
     pub unsafe fn vtable(
-        object: *const c_void,
+        object: NonNull<c_void>,
         index: usize,
-        destination: *mut u8,
+        destination: NonNull<c_void>,
     ) -> Result<Self> {
-        let object = NonNull::new(object.cast_mut())
-            .ok_or(HookingError::InvalidTarget(object as usize))?
-            .cast::<*mut *const c_void>();
-        let table = unsafe { object.as_ptr().read() };
+        let table = unsafe { object.cast::<*mut *const c_void>().read() };
         let slot = NonNull::new(unsafe { table.add(index) })
             .ok_or(HookingError::InvalidTarget(table as usize))?;
         unsafe { Self::create(slot, destination) }
@@ -126,6 +127,16 @@ impl SlotHook {
     /// The function pointer this hook swaps.
     pub fn slot(&self) -> NonNull<*const c_void> {
         self.slot
+    }
+
+    /// The slot, as the address this hook changes.
+    pub fn target(&self) -> NonNull<c_void> {
+        self.slot.cast()
+    }
+
+    /// How many bytes of code the hook overwrites: none.
+    pub fn patch_len(&self) -> usize {
+        0
     }
 
     /// The function the slot held when the hook was made: what calls
@@ -140,13 +151,7 @@ impl SlotHook {
     /// `F` must be a function pointer with the original's signature and
     /// calling convention.
     pub unsafe fn original_as<F: Copy>(&self) -> F {
-        const {
-            assert!(
-                size_of::<F>() == size_of::<*const c_void>(),
-                "the original is a function pointer"
-            )
-        };
-        unsafe { std::mem::transmute_copy(&self.original.as_ptr()) }
+        unsafe { super::original::function_pointer(self.original) }
     }
 
     /// Whether the slot points at the destination (through this hook).

@@ -47,9 +47,14 @@ fn a_vtable_entry_in_read_only_memory_is_swapped() {
         vtable: &VTABLE,
         value: 7,
     };
-    let mut hook =
-        unsafe { SlotHook::vtable((&raw const object).cast::<c_void>(), 1, tripled as *mut u8) }
-            .unwrap();
+    let mut hook = unsafe {
+        SlotHook::vtable(
+            NonNull::from(&object).cast::<c_void>(),
+            1,
+            NonNull::new(tripled as *mut c_void).unwrap(),
+        )
+    }
+    .unwrap();
     assert_eq!(
         hook.original_function().as_ptr() as usize,
         doubled as *const () as usize
@@ -85,7 +90,8 @@ fn new_slot(function: extern "C" fn() -> u32) -> NonNull<*const c_void> {
 #[test]
 fn a_slot_written_by_someone_else_is_left_alone() {
     let slot_ptr = new_slot(one);
-    let mut hook = unsafe { SlotHook::create(slot_ptr, two as *mut u8) }.unwrap();
+    let mut hook =
+        unsafe { SlotHook::create(slot_ptr, NonNull::new(two as *mut c_void).unwrap()) }.unwrap();
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(unsafe { slot_ptr.read() }, two as *const c_void);
 
@@ -100,8 +106,10 @@ fn a_slot_written_by_someone_else_is_left_alone() {
 #[test]
 fn slot_hooks_apply_together() {
     let (first, second) = (new_slot(one), new_slot(one));
-    let mut hook_first = unsafe { SlotHook::create(first, two as *mut u8) }.unwrap();
-    let mut hook_second = unsafe { SlotHook::create(second, three as *mut u8) }.unwrap();
+    let mut hook_first =
+        unsafe { SlotHook::create(first, NonNull::new(two as *mut c_void).unwrap()) }.unwrap();
+    let mut hook_second =
+        unsafe { SlotHook::create(second, NonNull::new(three as *mut c_void).unwrap()) }.unwrap();
     unsafe { hooking::apply_all(&mut [&mut hook_first, &mut hook_second]).unwrap() };
     assert_eq!(unsafe { first.read() }, two as *const c_void);
     assert_eq!(unsafe { second.read() }, three as *const c_void);
@@ -116,9 +124,15 @@ fn the_main_programs_import_is_swapped() {
         4242
     }
     let real = std::process::id();
-    let mut hook =
-        unsafe { SlotHook::import(None, Some(c"libc"), c"getpid", fake_getpid as *mut u8) }
-            .unwrap();
+    let mut hook = unsafe {
+        SlotHook::import(
+            None,
+            Some(c"libc"),
+            c"getpid",
+            NonNull::new(fake_getpid as *mut c_void).unwrap(),
+        )
+    }
+    .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(std::process::id(), 4242);
     let original: extern "C" fn() -> i32 = unsafe { hook.original_as() };

@@ -10,29 +10,28 @@
 //!
 //! # Ways to hook
 //!
-//! From the most convenient to the lowest level. The free `detour*` functions
-//! are a [`Hook`] constructor followed by [`Hook::apply_hook`]; each `Hook`
-//! constructor is a [`HookBuilder`] with the default arena and patcher.
+//! From the most convenient to the lowest level. Names follow one scheme: a
+//! free function `detour_<kind>` (or `detour_<kind>_by_name` for an exported
+//! symbol) makes a hook and applies it; a `create*` constructor on the hook
+//! type, or the [`HookBuilder`] terminal `detour_<kind>`, makes the same hook
+//! unapplied.
 //!
-//! - **Typed detours** (x86-64) — [`detour`] / [`detour_by_name`] (or
-//!   [`Hook::create_typed`] / [`Hook::by_name_typed`]) take a closure whose parameter and return
-//!   types are the hooked function's signature: `|a: u64, b: u64| Some(a + b)`.
-//!   `Some` overrides the return, `None` lets the original run, and an optional
-//!   leading `call: &`[`Call`] runs the original (with the caller's arguments
-//!   or with new ones) or rewrites an argument. See
-//!   [`TypedDetour`]. `detour` and `detour_by_name` return the hook already
-//!   applied; `Hook::create_typed` and `Hook::by_name_typed` leave applying it
-//!   to you.
+//! - **Typed detours** (x86-64) — [`detour_typed`] / [`detour_typed_by_name`]
+//!   (or [`Hook::create_typed`] / [`Hook::create_typed_by_name`]) take a
+//!   closure whose parameter and return types are the hooked function's
+//!   signature: `|a: u64, b: u64| Some(a + b)`. `Some` overrides the return,
+//!   `None` lets the original run, and an optional leading `call: &`[`Call`]
+//!   runs the original (with the caller's arguments or with new ones) or
+//!   rewrites an argument. See [`TypedDetour`].
 //! - **Attribute macros** (`macros` feature) — `#[hook]` / `#[mini_hook]`
 //!   create a hook at startup and generate `enable_hook` / `disable_hook`.
 //! - **Raw detours** — [`detour_raw`] (by address) / [`detour_raw_by_name`]
-//!   (by symbol), or [`Hook::create`] / [`Hook::by_name`], redirect the target
-//!   to a function whose signature matches it. `detour_raw` and
-//!   `detour_raw_by_name` return the hook already applied, after setting an
-//!   [`Original`] the detour calls the original through; the `Hook`
-//!   constructors leave applying it to you. [`mini_detour`] /
-//!   [`mini_detour_by_name`] do the same with a [`MiniHook`], and
-//!   [`Hook::original_as`] gives the original as a function pointer.
+//!   (by symbol), or [`Hook::create`] / [`Hook::create_by_name`], redirect the
+//!   target to a function whose signature matches it. The free functions set
+//!   an [`Original`] the detour calls the original through before they apply
+//!   the hook. [`detour_mini`] / [`detour_mini_by_name`] do the same with a
+//!   [`MiniHook`], and [`Hook::original_as`] gives the original as a function
+//!   pointer.
 //! - **Scoped hooks** — [`Guard::guard`] applies any hook and returns a
 //!   [`HookGuard`] that removes it when dropped.
 //! - **Transactions** — [`apply_all`] / [`remove_all`] apply or remove
@@ -43,37 +42,46 @@
 //!   import's GOT / IAT entry, a vtable entry, or any other slot) with one
 //!   atomic store, instead of patching the function.
 //! - **[`HookBuilder`]** — a fluent front-end: pick a target
-//!   ([`at`](HookBuilder::at), [`by_name`](HookBuilder::by_name),
-//!   [`symbol`](HookBuilder::symbol), [`pattern`](HookBuilder::pattern) for a
-//!   byte-pattern match in a module, or [`at_offset`](HookBuilder::at_offset)),
-//!   optionally an [`original`](HookBuilder::original) slot to fill, then a
-//!   detour.
-//! - **Signature-aware hooks** (x86-64) — [`HookBuilder::save_registers_call`]
-//!   takes a [`Signature`] (each argument's [`ArgClass`] and the
-//!   [`ReturnClass`]), which places every argument in its register by the
-//!   platform's calling convention. The detour gets a [`Call`] — typed
-//!   arguments by position, and [`Call::call_original_forwarded_raw`], which
-//!   runs the original at most once — and returns an [`Outcome`]. Typed detours are
-//!   built on this; use it when the signature is only known at runtime.
+//!   ([`at`](HookBuilder::at), [`symbol`](HookBuilder::symbol),
+//!   [`pattern`](HookBuilder::pattern) for a byte-pattern match in a module,
+//!   or [`at_offset`](HookBuilder::at_offset)), optionally an
+//!   [`original`](HookBuilder::original) slot to fill, then a detour.
+//! - **Signature-aware hooks** (x86-64) —
+//!   [`HookBuilder::detour_save_registers_call`] takes a [`Signature`] (each
+//!   argument's [`ArgClass`] and the [`ReturnClass`]), which places every
+//!   argument in its register by the platform's calling convention. The
+//!   detour gets a [`Call`] — typed arguments by position, and
+//!   [`Call::call_original_forwarded_raw`], which runs the original at most
+//!   once — and returns an [`Outcome`]. Typed detours are built on this; use
+//!   it when the signature is only known at runtime.
 //! - **Native hooks** (`native` feature, x86 and x86-64) —
-//!   `HookBuilder::native` takes a [`native::Signature`] and a closure that gets
-//!   each call as a `NativeCall` and returns a [`native::Value`];
-//!   `HookBuilder::native_typed` and `native_detour` take a closure whose
-//!   types are the signature, with the original as a typed function. The
-//!   detour is a [`native`] callback, so anything native can describe can be
-//!   hooked: arguments on the stack, structs by value or returned through a
-//!   hidden pointer, and x86's cdecl, stdcall, fastcall and thiscall.
+//!   `HookBuilder::detour_native` takes a [`native::Signature`] and a closure
+//!   that gets each call as a `NativeCall` and returns a [`native::Value`];
+//!   `HookBuilder::detour_native_typed` and the free `detour_native_typed`
+//!   take a closure whose types are the signature, with the original as a
+//!   typed function. The detour is a [`native`] callback, so anything native
+//!   can describe can be hooked: arguments on the stack, structs by value or
+//!   returned through a hidden pointer, and x86's cdecl, stdcall, fastcall
+//!   and thiscall.
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
 //!   dispatch that returns a [`DispatchResult`] (pass through, or override the
-//!   return). The detour can be a raw function ([`save_registers`],
-//!   [`HookBuilder::save_registers`]) or a Rust closure ([`HookBuilder::save_registers_fn`]). Each hook carries
-//!   its own dispatch — no global state.
+//!   return). The detour can be a raw function ([`detour_save_registers`],
+//!   [`HookBuilder::detour_save_registers`]) or a Rust closure
+//!   ([`HookBuilder::detour_save_registers_fn`]). Each hook carries its own
+//!   dispatch — no global state.
+//!
+//! Every hook kind implements [`HookKind`] (apply, remove, the original
+//! function); the kinds made from a target and a destination also implement
+//! [`CreateHook`].
 //!
 //! # Example — a typed detour
 //!
 //! ```
 //! # #[cfg(target_arch = "x86_64")] {
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::Call;
 //!
 //! #[inline(never)]
@@ -83,7 +91,8 @@
 //! let call = std::hint::black_box(add as extern "C" fn(u64, u64) -> u64);
 //!
 //! // Arguments only: Some(value) returns it, None lets the original run.
-//! let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+//! let target = NonNull::new(add as *mut c_void).unwrap();
+//! let mut hook = unsafe { hooking::detour_typed(target, |a: u64, b: u64| Some(a * b)) }.unwrap();
 //! assert_eq!(call(6, 7), 42);
 //!
 //! // With the call: run the original once, and keep or change its result.
@@ -118,6 +127,9 @@
 //! finds it. [`Hook::create`] builds the same hook unapplied.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{Hook, Original};
 //! # extern "C" fn target(a: u64) -> u64 { a }
 //! static TARGET: Original<extern "C" fn(u64) -> u64> = Original::new();
@@ -126,12 +138,13 @@
 //!     (unsafe { TARGET.get() })(a) + 1
 //! }
 //!
-//! let mut hook =
-//!     unsafe { hooking::detour_raw(target as *mut u8, detour as *mut u8, Some(&TARGET)) }.unwrap();
+//! let target = NonNull::new(target as *mut c_void).unwrap();
+//! let detour = NonNull::new(detour as *mut c_void).unwrap();
+//! let mut hook = unsafe { hooking::detour_raw(target, detour, Some(&TARGET)) }.unwrap();
 //! // calls to `target` now run `detour`
 //! unsafe { hook.remove_hook().unwrap() };
 //!
-//! let mut hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! let mut hook = unsafe { Hook::create(target, detour) }.unwrap();
 //! unsafe { hook.apply_hook().unwrap() };
 //! unsafe { hook.remove_hook().unwrap() };
 //! ```
@@ -143,11 +156,15 @@
 //!
 //! ```no_run
 //! # #[cfg(target_arch = "x86_64")] {
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{Dispatch, DispatchResult, HookBuilder};
 //!
 //! # extern "C" fn target(_: u64) -> u64 { 0 }
+//! let target = NonNull::new(target as *mut c_void).unwrap();
 //! let mut hook = unsafe {
-//!     HookBuilder::at(target as *mut u8).save_registers_fn(|d: Dispatch| {
+//!     HookBuilder::at(target).detour_save_registers_fn(|d: Dispatch| {
 //!         let first = d.regs.read_int(0); // read argument register 0
 //!         DispatchResult::OverrideInt(first + 1) // return first + 1 instead
 //!     })
@@ -165,6 +182,9 @@
 //!
 //! ```
 //! # #[cfg(target_arch = "x86_64")] {
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{ArgClass, ArgValue, HookBuilder, Outcome, ReturnClass, ReturnValue, Signature};
 //!
 //! #[inline(never)]
@@ -173,8 +193,9 @@
 //! }
 //!
 //! let sig = Signature::new([ArgClass::Int, ArgClass::F64], ReturnClass::F64);
+//! let target = NonNull::new(scale as *mut c_void).unwrap();
 //! let mut hook = unsafe {
-//!     HookBuilder::at(scale as *mut u8).save_registers_call(sig, |call| {
+//!     HookBuilder::at(target).detour_save_registers_call(sig, |call| {
 //!         call.set_arg(1, ArgValue::F64(10.0)).unwrap(); // rewrite `factor`
 //!         match call.call_original_forwarded_raw() {
 //!             ReturnValue::F64(r) => Outcome::Return(ReturnValue::F64(r + 0.5)),
@@ -203,8 +224,8 @@
 //!   so a reflection-based consumer (e.g. a scripting runtime) can register and
 //!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
 //!   `reflect` feature, for the types re-exported from it.
-//! - `native` — native hooks (`NativeHook`, `HookBuilder::native`,
-//!   `native_detour`), built on the [`native`] crate, which is re-exported as
+//! - `native` — native hooks (`NativeHook`, `HookBuilder::detour_native`,
+//!   `detour_native_typed`), built on the [`native`] crate, which is re-exported as
 //!   `hooking::native`.
 //!
 //! # Limitations
@@ -259,21 +280,23 @@ cfg_select! {
 
 pub use error::{HookingError, Result};
 pub use hooks::{
-    BatchChange, Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter, MiniHook,
-    MiniHookData, Original, OriginalSlot, PlacedCode, SlotHook, apply_all, apply_batch, detour_raw,
-    detour_raw_by_name, mini_detour, mini_detour_by_name, remove_all, remove_batch,
+    BatchChange, CreateHook, Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter,
+    MiniHook, Original, OriginalSlot, SlotHook, apply_all, apply_batch, detour_mini,
+    detour_mini_by_name, detour_raw, detour_raw_by_name, remove_all, remove_batch,
 };
 
 #[cfg(target_arch = "x86_64")]
 pub use hooks::{
     ArgClass, ArgError, ArgSlot, ArgValue, ArgsOnly, Call, CallResult, Dispatch, DispatchResult,
     HookArg, HookArgs, HookReturn, Outcome, ReturnClass, ReturnValue, SavedRegisterHook, SavedRegs,
-    SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs, detour,
-    detour_by_name, save_registers, save_registers_by_name,
+    SavedRegsDispatch, Signature, TypedDetour, WithCall, call_with_saved_regs,
+    detour_save_registers, detour_save_registers_by_name, detour_typed, detour_typed_by_name,
 };
 
 #[cfg(feature = "native")]
-pub use hooks::{NativeCall, NativeDetour, NativeHook, native_detour, native_detour_by_name};
+pub use hooks::{
+    NativeCall, NativeDetour, NativeHook, detour_native_typed, detour_native_typed_by_name,
+};
 /// The `native` crate a [`NativeHook`]'s signatures and values come from, so
 /// a native hook needs no separate dependency on it.
 #[cfg(feature = "native")]

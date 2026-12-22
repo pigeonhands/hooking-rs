@@ -1,6 +1,9 @@
 //! `MiniHook` jumps straight to its destination, with no trampoline, and can
 //! still call the original.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -42,11 +45,14 @@ fn assert_replaces(function: ReturnsU32, len: usize, expected: u32) {
     let original_bytes = bytes_of(function, len);
     assert_eq!(call(), expected);
 
-    let mut hook = unsafe { MiniHook::create(function as *mut u8, returns_7 as *mut u8).unwrap() };
-    assert_eq!(
-        hook.data.original_instructions,
-        original_bytes[..hook.data.patch_data.len()]
-    );
+    let mut hook = unsafe {
+        MiniHook::create(
+            NonNull::new(function as *mut c_void).unwrap(),
+            NonNull::new(returns_7 as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(hook.original_bytes(), &original_bytes[..hook.patch_len()]);
 
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call(), 7);
@@ -78,8 +84,13 @@ fn calls_the_original() {
         let function = place(&arena, code);
         let call = || black_box(function)();
 
-        let mut hook =
-            unsafe { MiniHook::create(function as *mut u8, plus_one as *mut u8).unwrap() };
+        let mut hook = unsafe {
+            MiniHook::create(
+                NonNull::new(function as *mut c_void).unwrap(),
+                NonNull::new(plus_one as *mut c_void).unwrap(),
+            )
+            .unwrap()
+        };
         ORIGINAL.store(
             hook.original_function().as_ptr() as usize,
             Ordering::Release,
@@ -99,10 +110,16 @@ fn jumps_straight_to_a_near_destination() {
         black_box(42)
     }
 
-    let hook = unsafe { MiniHook::create(near_target as *mut u8, returns_7 as *mut u8).unwrap() };
-    assert!(hook.data.thunk_data.is_none(), "both are in this binary");
+    let hook = unsafe {
+        MiniHook::create(
+            NonNull::new(near_target as *mut c_void).unwrap(),
+            NonNull::new(returns_7 as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
+    assert!(hook.thunk().is_none(), "both are in this binary");
     // A rel32 jump, or a 2-byte rel8 jump when the two are very close.
-    assert!(hook.data.patch_data.len() <= 5);
+    assert!(hook.patch_len() <= 5);
 }
 
 /// Code placed in fresh memory is usually more than 2GB from this binary on
@@ -113,11 +130,17 @@ fn far_destinations_go_through_a_thunk() {
     let function = place(&arena, RETURN_42);
     let distance = (function as usize).abs_diff(returns_7 as *const () as usize);
 
-    let hook = unsafe { MiniHook::create(function as *mut u8, returns_7 as *mut u8).unwrap() };
+    let hook = unsafe {
+        MiniHook::create(
+            NonNull::new(function as *mut c_void).unwrap(),
+            NonNull::new(returns_7 as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
     if cfg!(target_pointer_width = "64") && distance >= 1 << 31 {
-        assert!(hook.data.thunk_data.is_some());
+        assert!(hook.thunk().is_some());
     } else {
-        assert!(hook.data.thunk_data.is_none());
+        assert!(hook.thunk().is_none());
     }
 }
 

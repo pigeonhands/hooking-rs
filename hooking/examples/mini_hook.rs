@@ -5,6 +5,9 @@
 //! `MiniHook::original_function` still gives the original, which this
 //! example keeps in a `OnceLock`.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::hint::black_box;
 use std::sync::OnceLock;
 
@@ -36,8 +39,13 @@ extern "C" fn loaded_dice(seed: u32) -> u32 {
 }
 
 fn main() {
-    let mut hook =
-        unsafe { MiniHook::create(roll_dice as *mut u8, loaded_dice as *mut u8).unwrap() };
+    let mut hook = unsafe {
+        MiniHook::create(
+            NonNull::new(roll_dice as *mut c_void).unwrap(),
+            NonNull::new(loaded_dice as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
     let original: RollFn = unsafe { std::mem::transmute(hook.original_function().as_ptr()) };
     ORIGINAL_ROLL.set(original).unwrap();
 

@@ -1,4 +1,5 @@
-//! A trait over every kind of hook.
+//! The traits over every kind of hook: [`HookKind`] for what a hook does,
+//! [`CreateHook`] for the kinds made from a target and a destination.
 
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
@@ -9,11 +10,15 @@ use crate::error::Result;
 /// Operations shared by every kind of hook, so code can work with any of
 /// them.
 ///
-/// It is dyn-compatible, so hooks of different kinds can be kept together:
+/// Implemented by [`Hook`], [`MiniHook`], [`SlotHook`],
+/// [`SavedRegisterHook`](super::SavedRegisterHook) and, with the `native`
+/// feature, `NativeHook`. It is dyn-compatible, so hooks of different kinds
+/// can be kept together:
 ///
 /// ```no_run
+/// # use std::ptr::NonNull;
 /// # use hooking::{Hook, HookKind, MiniHook};
-/// # let (a, b, hook_a, hook_b) = (std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+/// # let (a, b, hook_a, hook_b) = (NonNull::dangling(), NonNull::dangling(), NonNull::dangling(), NonNull::dangling());
 /// let mut hooks: Vec<Box<dyn HookKind>> = vec![
 ///     Box::new(unsafe { Hook::create(a, hook_a) }.unwrap()),
 ///     Box::new(unsafe { MiniHook::create(b, hook_b) }.unwrap()),
@@ -23,32 +28,16 @@ use crate::error::Result;
 /// }
 /// ```
 pub trait HookKind {
-    /// Create a hook on `target` using the default arena and patcher.
-    ///
-    /// # Safety
-    /// As for [`Hook::create`].
-    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self>
-    where
-        Self: Sized;
-
-    /// Create a hook on `symbol` in `module`, or in any loaded module when
-    /// `module` is `None`, using the default arena and patcher.
-    ///
-    /// # Safety
-    /// As for [`Hook::by_name`].
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self>
-    where
-        Self: Sized;
-
-    /// The hooked function.
+    /// What the hook changes: the hooked function, or for a
+    /// [`SlotHook`] the pointer slot.
     fn target(&self) -> NonNull<c_void>;
 
-    /// The hooked function's original code, relocated so it can still be
-    /// called while the hook is applied.
+    /// The hooked function's original code, which can still be called while
+    /// the hook is applied.
     fn original_function(&self) -> NonNull<c_void>;
 
-    /// How many bytes at [`target`](Self::target) applying the hook
-    /// overwrites.
+    /// How many bytes of code at [`target`](Self::target) applying the hook
+    /// overwrites: 0 for a hook that patches no code.
     fn patch_len(&self) -> usize;
 
     /// Whether the hook is currently applied.
@@ -77,198 +66,191 @@ pub trait HookKind {
     fn batch_change(&mut self) -> BatchChange<'_> {
         BatchChange::separate()
     }
+
+    /// The original as a function pointer of type `F`, such as
+    /// `extern "C" fn(i32) -> i32`.
+    ///
+    /// # Safety
+    /// `F` must be a function pointer with the hooked function's signature
+    /// and calling convention.
+    unsafe fn original_as<F: Copy>(&self) -> F
+    where
+        Self: Sized,
+    {
+        unsafe { super::original::function_pointer(self.original_function()) }
+    }
 }
+
+/// The hook kinds that are made from just a target and a destination, with
+/// the default arena and patcher: [`Hook`], [`MiniHook`], [`SlotHook`] and
+/// [`SavedRegisterHook`](super::SavedRegisterHook). Code generic over them
+/// (such as the `#[hook]` macros) creates whichever it is given:
+///
+/// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
+/// use hooking::{CreateHook, Hook, MiniHook, Result};
+///
+/// unsafe fn hook_labs<H: CreateHook>(destination: NonNull<c_void>) -> Result<H> {
+///     let mut hook = unsafe { H::create_by_name(None, c"labs", destination)? };
+///     unsafe { hook.apply_hook()? };
+///     Ok(hook)
+/// }
+/// # extern "C" fn detour(n: i64) -> i64 { n }
+/// # let detour = NonNull::new(detour as *mut c_void).unwrap();
+/// let with_trampoline: Hook = unsafe { hook_labs(detour) }.unwrap();
+/// # let mut with_trampoline = with_trampoline;
+/// # unsafe { with_trampoline.remove_hook().unwrap() };
+/// let without: MiniHook = unsafe { hook_labs(detour) }.unwrap();
+/// ```
+pub trait CreateHook: HookKind + Sized {
+    /// Create a hook on `target` that runs `destination`.
+    ///
+    /// # Safety
+    /// As for the kind's own `create`.
+    unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self>;
+
+    /// Create a hook on `symbol` in `module`, or in any loaded module when
+    /// `module` is `None`.
+    ///
+    /// # Safety
+    /// As for the kind's own `create_by_name`.
+    unsafe fn create_by_name(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        destination: NonNull<c_void>,
+    ) -> Result<Self>;
+}
+
+/// Implement [`HookKind`] for a hook type by its inherent methods, or by
+/// those of the hook it wraps in `field`.
+macro_rules! hook_kind_by_inherent_methods {
+    ($(#[$attribute:meta])* $hook:ty $(, field $field:ident)?) => {
+        $(#[$attribute])*
+        impl $crate::hooks::HookKind for $hook {
+            fn target(&self) -> ::core::ptr::NonNull<::core::ffi::c_void> {
+                self$(.$field)?.target()
+            }
+
+            fn original_function(&self) -> ::core::ptr::NonNull<::core::ffi::c_void> {
+                self$(.$field)?.original_function()
+            }
+
+            fn patch_len(&self) -> usize {
+                self$(.$field)?.patch_len()
+            }
+
+            fn is_applied(&self) -> bool {
+                self$(.$field)?.is_applied()
+            }
+
+            unsafe fn apply_hook(&mut self) -> $crate::error::Result<()> {
+                unsafe { self$(.$field)?.apply_hook() }
+            }
+
+            unsafe fn remove_hook(&mut self) -> $crate::error::Result<()> {
+                unsafe { self$(.$field)?.remove_hook() }
+            }
+
+            fn batch_change(&mut self) -> $crate::hooks::BatchChange<'_> {
+                self$(.$field)?.batch_change()
+            }
+        }
+    };
+}
+#[cfg(any(target_arch = "x86_64", feature = "native"))]
+pub(in crate::hooks) use hook_kind_by_inherent_methods;
+
+hook_kind_by_inherent_methods!(Hook<'_>);
+hook_kind_by_inherent_methods!(MiniHook<'_>);
+hook_kind_by_inherent_methods!(
+    /// A pointer-slot hook's [`target`](HookKind::target) is the slot, and
+    /// it overwrites no code, so its [`patch_len`](HookKind::patch_len) is 0.
+    SlotHook
+);
 
 // The default arena and patcher are static, so the hooks they create can be
 // returned as hooks of any lifetime.
-impl HookKind for Hook<'_> {
-    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
+impl CreateHook for Hook<'_> {
+    unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
         unsafe { Hook::create(target, destination) }
     }
 
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
-        unsafe { Hook::by_name(module, symbol, destination) }
-    }
-
-    fn target(&self) -> NonNull<c_void> {
-        self.data.symbol_address
-    }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        Hook::original_function(self)
-    }
-
-    fn patch_len(&self) -> usize {
-        self.data.patch_data.len()
-    }
-
-    fn is_applied(&self) -> bool {
-        Hook::is_applied(self)
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { Hook::apply_hook(self) }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { Hook::remove_hook(self) }
-    }
-
-    fn batch_change(&mut self) -> BatchChange<'_> {
-        Hook::batch_change(self)
+    unsafe fn create_by_name(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
+        unsafe { Hook::create_by_name(module, symbol, destination) }
     }
 }
 
-impl HookKind for MiniHook<'_> {
-    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
+impl CreateHook for MiniHook<'_> {
+    unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
         unsafe { MiniHook::create(target, destination) }
     }
 
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
-        unsafe { MiniHook::by_name(module, symbol, destination) }
-    }
-
-    fn target(&self) -> NonNull<c_void> {
-        self.data.symbol_address
-    }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        MiniHook::original_function(self)
-    }
-
-    fn patch_len(&self) -> usize {
-        self.data.patch_data.len()
-    }
-
-    fn is_applied(&self) -> bool {
-        MiniHook::is_applied(self)
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { MiniHook::apply_hook(self) }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { MiniHook::remove_hook(self) }
-    }
-
-    fn batch_change(&mut self) -> BatchChange<'_> {
-        MiniHook::batch_change(self)
+    unsafe fn create_by_name(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
+        unsafe { MiniHook::create_by_name(module, symbol, destination) }
     }
 }
 
-/// A save-registers hook as a [`HookKind`]: `destination` is a
+/// A save-registers hook made from a destination: the destination is a
 /// [`SavedRegsDispatch`](super::SavedRegsDispatch).
 #[cfg(target_arch = "x86_64")]
-impl HookKind for super::SavedRegisterHook<'_> {
-    /// Create a save-registers hook on `target` whose dispatch is
-    /// `destination`.
-    ///
+impl CreateHook for super::SavedRegisterHook<'_> {
     /// # Safety
     /// As for [`Hook::create_save_registers`], with `destination` a
     /// [`SavedRegsDispatch`](super::SavedRegsDispatch).
-    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        let dispatch = unsafe { dispatch_at(destination)? };
+    unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
+        let dispatch = unsafe { dispatch_at(destination) };
         unsafe { Hook::create_save_registers(target, dispatch) }
     }
 
-    /// As [`create`](Self::create), on `symbol`.
-    ///
     /// # Safety
     /// As for [`Hook::create_save_registers_by_name`], with `destination` a
     /// [`SavedRegsDispatch`](super::SavedRegsDispatch).
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
-        let dispatch = unsafe { dispatch_at(destination)? };
+    unsafe fn create_by_name(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
+        let dispatch = unsafe { dispatch_at(destination) };
         unsafe { Hook::create_save_registers_by_name(module, symbol, dispatch) }
-    }
-
-    fn target(&self) -> NonNull<c_void> {
-        self.data.symbol_address
-    }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        Hook::original_function(self)
-    }
-
-    fn patch_len(&self) -> usize {
-        self.data.patch_data.len()
-    }
-
-    fn is_applied(&self) -> bool {
-        Hook::is_applied(self)
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { Hook::apply_hook(self) }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { Hook::remove_hook(self) }
-    }
-
-    fn batch_change(&mut self) -> BatchChange<'_> {
-        Hook::batch_change(self)
     }
 }
 
 /// `destination` as a dispatch function.
 ///
 /// # Safety
-/// `destination`, if not null, must be a `SavedRegsDispatch`.
+/// `destination` must be a `SavedRegsDispatch`.
 #[cfg(target_arch = "x86_64")]
-unsafe fn dispatch_at(destination: *mut u8) -> Result<super::SavedRegsDispatch> {
-    if destination.is_null() {
-        return Err(crate::error::HookingError::InvalidDestination(
-            destination as usize,
-        ));
-    }
-    Ok(unsafe { std::mem::transmute::<*mut u8, super::SavedRegsDispatch>(destination) })
+unsafe fn dispatch_at(destination: NonNull<c_void>) -> super::SavedRegsDispatch {
+    unsafe { std::mem::transmute::<*mut c_void, super::SavedRegsDispatch>(destination.as_ptr()) }
 }
 
-/// A pointer-slot hook as a [`HookKind`]: `create`'s `target` is the slot's
-/// address, and `by_name` hooks the main program's import of `symbol` from
-/// `module`. It overwrites no code, so its [`patch_len`](HookKind::patch_len)
-/// is 0.
-impl HookKind for SlotHook {
+/// A pointer-slot hook made from a target and a destination: `create`'s
+/// `target` is the slot's address, and `create_by_name` hooks the main
+/// program's import of `symbol` from `module`.
+impl CreateHook for SlotHook {
     /// # Safety
     /// As for [`SlotHook::create`], with `target` the slot's address.
-    unsafe fn create(target: *mut u8, destination: *mut u8) -> Result<Self> {
-        let slot = NonNull::new(target.cast::<*const c_void>())
-            .ok_or(crate::error::HookingError::InvalidTarget(target as usize))?;
-        unsafe { SlotHook::create(slot, destination) }
+    unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
+        unsafe { SlotHook::create(target.cast(), destination) }
     }
 
     /// # Safety
     /// As for [`SlotHook::import`] into the main program.
-    unsafe fn by_name(module: Option<&CStr>, symbol: &CStr, destination: *mut u8) -> Result<Self> {
+    unsafe fn create_by_name(
+        module: Option<&CStr>,
+        symbol: &CStr,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
         unsafe { SlotHook::import(None, module, symbol, destination) }
-    }
-
-    fn target(&self) -> NonNull<c_void> {
-        self.slot().cast()
-    }
-
-    fn original_function(&self) -> NonNull<c_void> {
-        SlotHook::original_function(self)
-    }
-
-    fn patch_len(&self) -> usize {
-        0
-    }
-
-    fn is_applied(&self) -> bool {
-        SlotHook::is_applied(self)
-    }
-
-    unsafe fn apply_hook(&mut self) -> Result<()> {
-        unsafe { SlotHook::apply_hook(self) }
-    }
-
-    unsafe fn remove_hook(&mut self) -> Result<()> {
-        unsafe { SlotHook::remove_hook(self) }
-    }
-
-    fn batch_change(&mut self) -> BatchChange<'_> {
-        SlotHook::batch_change(self)
     }
 }

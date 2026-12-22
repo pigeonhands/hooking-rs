@@ -7,9 +7,12 @@
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.
+
 #[cfg(target_arch = "x86_64")]
 mod example {
+    use std::ffi::c_void;
     use std::hint::black_box;
+    use std::ptr::NonNull;
 
     use hooking::Hook;
 
@@ -37,8 +40,13 @@ mod example {
         // Outside a hook, r10 and r11 don't hold a matching checksum.
         assert!(hooking::original_function_ptr().is_none());
 
-        let mut hook =
-            unsafe { Hook::create(multiply as *mut u8, hooked_multiply as *mut u8).unwrap() };
+        let mut hook = unsafe {
+            Hook::create(
+                NonNull::new(multiply as *mut c_void).unwrap(),
+                NonNull::new(hooked_multiply as *mut c_void).unwrap(),
+            )
+            .unwrap()
+        };
 
         println!("before hooking: {}", multiply(black_box(6), black_box(7)));
 

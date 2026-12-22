@@ -1,5 +1,8 @@
 mod common;
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use common::{call, for_each_writer, hook};
 
 hookable_functions!(target = 1);
@@ -25,6 +28,8 @@ fn hooks_apply_and_remove() {
 #[cfg(target_arch = "x86_64")]
 mod original_function_ptr {
     use super::common::{BinaryFn, call};
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
 
     crate::hookable_functions!(target = 2);
 
@@ -38,8 +43,10 @@ mod original_function_ptr {
     #[test]
     fn reaches_the_original_function() {
         let expected = call(target::function, 3, 10);
-        let function = target::function as *mut u8;
-        let mut hook = unsafe { hooking::Hook::create(function, detour as *mut u8).unwrap() };
+        let function = NonNull::new(target::function as *mut c_void).unwrap();
+        let mut hook = unsafe {
+            hooking::Hook::create(function, NonNull::new(detour as *mut c_void).unwrap()).unwrap()
+        };
 
         unsafe { hook.apply_hook().unwrap() };
         assert_eq!(call(target::function, 3, 10), expected + 1);
@@ -56,6 +63,8 @@ mod original_function_ptr {
 /// must still see its original address once relocated.
 #[cfg(target_arch = "x86")]
 mod pc_capture {
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use hooking::arena::{CodeArena, SealedArena};
@@ -97,8 +106,13 @@ mod pc_capture {
         let call: AddressFn = unsafe { std::mem::transmute(function.as_ptr()) };
         assert_eq!(call(), function.as_ptr() as usize);
 
-        let mut hook =
-            unsafe { hooking::Hook::create(function.as_ptr(), detour as *mut u8).unwrap() };
+        let mut hook = unsafe {
+            hooking::Hook::create(
+                function.cast(),
+                NonNull::new(detour as *mut c_void).unwrap(),
+            )
+            .unwrap()
+        };
         let original = hook.original_function().as_ptr() as usize;
         ORIGINAL.store(original, Ordering::Release);
 
@@ -120,8 +134,12 @@ mod pc_capture {
 #[test]
 fn mismatched_hook_data_is_refused() {
     let writer = hooking::HookWriter::from_static();
-    let mut data = hook(&writer, &target::HOOKABLE).data;
-    data.original_instructions.push(0x90);
+    let function = NonNull::new(target::function as *mut c_void).unwrap();
+    let data = unsafe { writer.write_hook_table(function, function) }.unwrap();
+    let mut too_long = data.original_bytes().to_vec();
+    too_long.push(0x90);
+    let patch = data.patch_bytes().to_vec();
+    let data = data.with_patch(patch, too_long);
     let patcher = hooking::patch::ProtectPatcher::new();
     assert!(matches!(
         hooking::Hook::try_new(data, &patcher),
@@ -136,6 +154,8 @@ fn mismatched_hook_data_is_refused() {
 /// target's signature, applied before returning, with its original set first.
 mod detour_raw {
     use hooking::Original;
+    use std::ffi::c_void;
+    use std::ptr::NonNull;
 
     use super::common::{BinaryFn, call};
 
@@ -160,7 +180,11 @@ mod detour_raw {
         assert_ne!(expected, 13, "the detour must change the result");
 
         let mut hook = unsafe {
-            hooking::detour_raw(target::function as *mut u8, sum_instead as *mut u8, None)
+            hooking::detour_raw(
+                NonNull::new(target::function as *mut c_void).unwrap(),
+                NonNull::new(sum_instead as *mut c_void).unwrap(),
+                None,
+            )
         }
         .unwrap();
         assert!(hook.is_applied());
@@ -177,13 +201,13 @@ mod detour_raw {
 
         let mut hook = unsafe {
             hooking::detour_raw(
-                calls_original::function as *mut u8,
-                add_one_to_original as *mut u8,
+                NonNull::new(calls_original::function as *mut c_void).unwrap(),
+                NonNull::new(add_one_to_original as *mut c_void).unwrap(),
                 Some(&ORIGINAL),
             )
         }
         .unwrap();
-        assert_eq!(ORIGINAL.as_ptr(), hook.original_function().as_ptr());
+        assert_eq!(ORIGINAL.address(), Some(hook.original_function()));
         assert_eq!(call(calls_original::function, 3, 10), expected + 1);
         // The original runs the unhooked code from outside the detour too.
         assert_eq!((unsafe { ORIGINAL.get() })(3, 10), expected);
@@ -193,11 +217,12 @@ mod detour_raw {
     }
 
     #[test]
-    fn detour_raw_refuses_a_null_target() {
+    fn a_failed_detour_raw_sets_no_original() {
         let result = unsafe {
-            hooking::detour_raw(
-                std::ptr::null_mut(),
-                sum_instead as *mut u8,
+            hooking::detour_raw_by_name(
+                None,
+                c"hooking_no_such_symbol_91ab",
+                NonNull::new(sum_instead as *mut c_void).unwrap(),
                 Some(&NEVER_SET),
             )
         };
@@ -220,7 +245,12 @@ mod detour_raw {
 
         let labs = std::hint::black_box(libc::labs as unsafe extern "C" fn(c_long) -> c_long);
         let mut hook = unsafe {
-            hooking::detour_raw_by_name(None, c"labs", fifty_five_for_minus_five as *mut u8, None)
+            hooking::detour_raw_by_name(
+                None,
+                c"labs",
+                NonNull::new(fifty_five_for_minus_five as *mut c_void).unwrap(),
+                None,
+            )
         }
         .unwrap();
         assert!(hook.is_applied());

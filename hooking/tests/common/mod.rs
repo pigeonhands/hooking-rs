@@ -75,7 +75,7 @@ pub fn call(f: BinaryFn, a: u64, b: u64) -> u64 {
 pub fn hook<'a>(writer: &HookWriter<'a>, hookable: &Hookable) -> hooking::Hook<'a> {
     let function = NonNull::new(hookable.function as *mut c_void).unwrap();
     let detour = NonNull::new(hookable.detour as *mut c_void).unwrap();
-    let hook = unsafe { writer.create_hook(function, detour).unwrap() };
+    let hook = unsafe { writer.create(function, detour).unwrap() };
 
     let original = hook.original_function().as_ptr() as usize;
     hookable.original.store(original, Ordering::Release);
@@ -86,7 +86,7 @@ pub fn hook<'a>(writer: &HookWriter<'a>, hookable: &Hookable) -> hooking::Hook<'
 pub fn mini_hook<'a>(writer: &HookWriter<'a>, hookable: &Hookable) -> hooking::MiniHook<'a> {
     let function = NonNull::new(hookable.function as *mut c_void).unwrap();
     let detour = NonNull::new(hookable.detour as *mut c_void).unwrap();
-    let hook = unsafe { writer.create_mini_hook(function, detour).unwrap() };
+    let hook = unsafe { writer.create_mini(function, detour).unwrap() };
 
     let original = hook.original_function().as_ptr() as usize;
     hookable.original.store(original, Ordering::Release);

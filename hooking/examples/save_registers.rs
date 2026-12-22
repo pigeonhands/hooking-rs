@@ -13,9 +13,12 @@
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.
+
 #[cfg(target_arch = "x86_64")]
 mod example {
+    use std::ffi::c_void;
     use std::hint::black_box;
+    use std::ptr::NonNull;
 
     use hooking::{DispatchResult, Hook, SavedRegs, call_with_saved_regs};
 
@@ -34,7 +37,7 @@ mod example {
     }
 
     extern "C" fn dispatch(
-        original: usize,
+        original: NonNull<c_void>,
         int_regs: *mut u64,
         sse_regs: *mut [u8; 16],
     ) -> DispatchResult {
@@ -65,7 +68,10 @@ mod example {
     }
 
     pub fn main() {
-        let mut hook = unsafe { Hook::create_save_registers(scale as *mut u8, dispatch).unwrap() };
+        let mut hook = unsafe {
+            Hook::create_save_registers(NonNull::new(scale as *mut c_void).unwrap(), dispatch)
+                .unwrap()
+        };
 
         let call = |x: u64| {
             let result = scale(black_box(x), black_box(2.0));

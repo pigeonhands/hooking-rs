@@ -2,6 +2,9 @@
 //! with JIT-style prologues (push rbp; sub rsp, imm32; lea rbp, ...).
 #![cfg(target_arch = "x86_64")]
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -21,7 +24,7 @@ fn serial() -> MutexGuard<'static, ()> {
 static OVERRIDE_VALUE: AtomicU64 = AtomicU64::new(u64::MAX);
 
 extern "C" fn test_dispatch(
-    _original: usize,
+    _original: NonNull<c_void>,
     _int_regs: *mut u64,
     _sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
@@ -122,7 +125,7 @@ fn passthrough_preserves_arguments_and_return() {
     let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
-    let target = jit_style_function as *mut u8;
+    let target = NonNull::new(jit_style_function as *mut c_void).unwrap();
     let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
 
     // Before hook: verify function works.
@@ -144,7 +147,7 @@ fn override_replaces_return_value() {
     let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
-    let target = jit_style_function as *mut u8;
+    let target = NonNull::new(jit_style_function as *mut c_void).unwrap();
     let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
     unsafe { hook.apply_hook().unwrap() };
 
@@ -168,7 +171,7 @@ fn smaller_frame_function_works() {
     let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
 
-    let target = jit_style_function_80 as *mut u8;
+    let target = NonNull::new(jit_style_function_80 as *mut c_void).unwrap();
     let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
     unsafe { hook.apply_hook().unwrap() };
 
@@ -191,11 +194,11 @@ fn works_with_hookwriter_and_protect_patcher() {
     let patcher = hooking::patch::ProtectPatcher::new();
     let writer = HookWriter::from_static().with_patcher(&patcher);
 
-    let target = jit_style_function as *mut u8;
+    let target = NonNull::new(jit_style_function as *mut c_void).unwrap();
     let mut hook = unsafe {
         hooking::HookBuilder::at(target)
             .with_writer(writer)
-            .save_registers(test_dispatch)
+            .detour_save_registers(test_dispatch)
             .unwrap()
     };
     unsafe { hook.apply_hook().unwrap() };
@@ -259,7 +262,7 @@ extern "C" fn alignment_checking_function(a: u64, b: u64) -> u64 {
 /// Calls the original with `call_with_saved_regs` and returns its result
 /// plus 1000.
 extern "C" fn call_original_dispatch(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
@@ -271,7 +274,7 @@ extern "C" fn call_original_dispatch(
 fn call_with_saved_regs_calls_the_original() {
     let _serial = serial();
 
-    let target = alignment_checking_function as *mut u8;
+    let target = NonNull::new(alignment_checking_function as *mut c_void).unwrap();
     assert_eq!(alignment_checking_function(10, 20), 72);
 
     let mut hook =
@@ -307,7 +310,7 @@ static SEEN: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::
 
 /// Records `mixed`'s arguments, multiplies `c` by 10, then passes through.
 extern "C" fn mixed_dispatch(
-    _original: usize,
+    _original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
@@ -335,8 +338,13 @@ fn arguments_are_saved_in_the_platform_order() {
     };
     assert_eq!(call(), 6.5);
 
-    let mut hook =
-        unsafe { hooking::Hook::create_save_registers(mixed as *mut u8, mixed_dispatch).unwrap() };
+    let mut hook = unsafe {
+        hooking::Hook::create_save_registers(
+            NonNull::new(mixed as *mut c_void).unwrap(),
+            mixed_dispatch,
+        )
+        .unwrap()
+    };
     unsafe { hook.apply_hook().unwrap() };
     let hooked = call();
     unsafe { hook.remove_hook().unwrap() };
@@ -369,8 +377,8 @@ fn dropping_an_applied_closure_hook_passes_through() {
     let captured = std::sync::Arc::new(vec![7u64; 64]);
     let held = captured.clone();
     let mut hook = unsafe {
-        hooking::HookBuilder::at(dropped_while_applied as *mut u8)
-            .save_registers_fn(move |_| DispatchResult::OverrideInt(held[0]))
+        hooking::HookBuilder::at(NonNull::new(dropped_while_applied as *mut c_void).unwrap())
+            .detour_save_registers_fn(move |_| DispatchResult::OverrideInt(held[0]))
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -393,10 +401,11 @@ fn freeing_a_removed_closure_hook_frees_it() {
     let captured = std::sync::Arc::new(());
     let held = captured.clone();
     let mut hook = unsafe {
-        hooking::HookBuilder::at(dropped_after_removal as *mut u8).save_registers_fn(move |_| {
-            let _ = &held;
-            DispatchResult::OverrideInt(0)
-        })
+        hooking::HookBuilder::at(NonNull::new(dropped_after_removal as *mut c_void).unwrap())
+            .detour_save_registers_fn(move |_| {
+                let _ = &held;
+                DispatchResult::OverrideInt(0)
+            })
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -433,7 +442,7 @@ fn call_with_al(f: extern "C" fn() -> u64, al: u8) -> u64 {
 
 #[cfg(not(windows))]
 extern "C" fn returns_al_via_original(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
@@ -449,7 +458,7 @@ extern "C" fn returns_al_via_original(
 fn variadic_vector_count_reaches_the_original() {
     let _serial = serial();
     OVERRIDE_VALUE.store(u64::MAX, Ordering::Relaxed);
-    let target = returns_al as *mut u8;
+    let target = NonNull::new(returns_al as *mut c_void).unwrap();
     assert_eq!(call_with_al(returns_al, 3), 3);
 
     let mut hook = unsafe { hooking::Hook::create_save_registers(target, test_dispatch).unwrap() };
@@ -477,8 +486,8 @@ extern "C" fn panics_in_detour(a: u64) -> u64 {
 fn a_panicking_closure_detour_passes_through() {
     let _serial = serial();
     let mut hook = unsafe {
-        hooking::HookBuilder::at(panics_in_detour as *mut u8)
-            .save_registers_fn(|_| panic!("detour failed"))
+        hooking::HookBuilder::at(NonNull::new(panics_in_detour as *mut c_void).unwrap())
+            .detour_save_registers_fn(|_| panic!("detour failed"))
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -499,8 +508,8 @@ fn detours_swap_while_the_function_is_called() {
     use std::sync::atomic::AtomicBool;
     let _serial = serial();
     let mut hook = unsafe {
-        hooking::HookBuilder::at(swapped_while_called as *mut u8)
-            .save_registers_fn(|_| DispatchResult::OverrideInt(1_000))
+        hooking::HookBuilder::at(NonNull::new(swapped_while_called as *mut c_void).unwrap())
+            .detour_save_registers_fn(|_| DispatchResult::OverrideInt(1_000))
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -543,8 +552,8 @@ extern "C" fn kept_as_hook(a: u64) -> u64 {
 fn into_hook_keeps_the_detour() {
     let _serial = serial();
     let mut hook = unsafe {
-        hooking::HookBuilder::at(kept_as_hook as *mut u8)
-            .save_registers_fn(|_| DispatchResult::OverrideInt(99))
+        hooking::HookBuilder::at(NonNull::new(kept_as_hook as *mut c_void).unwrap())
+            .detour_save_registers_fn(|_| DispatchResult::OverrideInt(99))
     }
     .unwrap()
     .into_hook();

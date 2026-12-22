@@ -1,6 +1,7 @@
 //! Typed detours themselves: [`TypedDetour`] and the hooks that install one.
 
-use core::ffi::CStr;
+use core::ffi::{CStr, c_void};
+use core::ptr::NonNull;
 
 use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
@@ -31,11 +32,15 @@ pub struct WithCall;
 /// what it returned). A void function's detour returns `Option<()>`.
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::Call;
 /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
+/// let add = NonNull::new(add as *mut c_void).unwrap();
 /// // Arguments only: double every sum.
-/// let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some((a + b) * 2)) }
-///     .unwrap();
+/// let mut hook =
+///     unsafe { hooking::detour_typed(add, |a: u64, b: u64| Some((a + b) * 2)) }.unwrap();
 ///
 /// // With the call: run the original, and keep its result unless it is zero.
 /// unsafe {
@@ -50,7 +55,7 @@ pub struct WithCall;
 /// ```
 ///
 /// The signature is built from the types with [`Signature::new`], and the hook
-/// is a [`HookBuilder::save_registers_call`] hook: everything a [`Call`] does
+/// is a [`HookBuilder::detour_save_registers_call`] hook: everything a [`Call`] does
 /// (typed arguments in the platform's registers, the original run at most
 /// once) applies.
 #[diagnostic::on_unimplemented(
@@ -144,17 +149,21 @@ impl<'w> HookBuilder<'_, 'w> {
     /// returns that value, `None` lets the original run.
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::HookBuilder;
     /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
     /// let bias = 100;
+    /// let add = NonNull::new(add as *mut c_void).unwrap();
     /// let mut hook = unsafe {
-    ///     HookBuilder::at(add as *mut u8).typed_detour(move |a: u64, b: u64| Some(a + b + bias))
+    ///     HookBuilder::at(add).detour_typed(move |a: u64, b: u64| Some(a + b + bias))
     /// }
     /// .unwrap();
     /// unsafe { hook.apply_hook().unwrap() };
     /// ```
     ///
-    /// [`Hook::create_typed`] and [`Hook::by_name_typed`] are this with the
+    /// [`Hook::create_typed`] and [`Hook::create_typed_by_name`] are this with the
     /// default arena and patcher.
     ///
     /// Fails with [`HookingError::Signature`](crate::error::HookingError::Signature) if an argument would be passed on
@@ -164,56 +173,61 @@ impl<'w> HookBuilder<'_, 'w> {
     /// # Safety
     /// The target must point to the start of a function, and the closure's
     /// types must match its signature.
-    pub unsafe fn typed_detour<M, D: TypedDetour<M>>(
+    pub unsafe fn detour_typed<M, D: TypedDetour<M>>(
         self,
         detour: D,
     ) -> Result<SavedRegisterHook<'w>> {
         let signature = register_signature::<M, D>()?;
-        unsafe { self.save_registers_call(signature, move |call| detour.invoke(call)) }
+        unsafe { self.detour_save_registers_call(signature, move |call| detour.invoke(call)) }
     }
 }
 
 impl Hook<'static> {
     /// Create a hook on `target` whose detour is a [`TypedDetour`], using the
-    /// default arena and patcher: [`HookBuilder::at`]`(target).`[`typed_detour`](HookBuilder::typed_detour)`(detour)`.
-    /// The hook starts unapplied; [`hooking::detour`](crate::detour) also
-    /// applies it.
+    /// default arena and patcher: [`HookBuilder::at`]`(target).`[`detour_typed`](HookBuilder::detour_typed)`(detour)`.
+    /// The hook starts unapplied; [`hooking::detour_typed`](crate::detour_typed)
+    /// also applies it.
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::Hook;
     /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
-    /// let mut hook = unsafe { Hook::create_typed(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+    /// let add = NonNull::new(add as *mut c_void).unwrap();
+    /// let mut hook = unsafe { Hook::create_typed(add, |a: u64, b: u64| Some(a * b)) }.unwrap();
     /// unsafe { hook.apply_hook().unwrap() }; // add(6, 7) now returns 42
     /// ```
     ///
     /// # Safety
-    /// As for [`HookBuilder::typed_detour`].
+    /// As for [`HookBuilder::detour_typed`].
     pub unsafe fn create_typed<M, D: TypedDetour<M>>(
-        target: *mut u8,
+        target: NonNull<c_void>,
         detour: D,
     ) -> Result<SavedRegisterHook<'static>> {
-        unsafe { HookBuilder::at(target).typed_detour(detour) }
+        unsafe { HookBuilder::at(target).detour_typed(detour) }
     }
 
     /// Create a hook on the exported function `symbol` — in `module`, or in
     /// any loaded module for `None` — whose detour is a [`TypedDetour`], using
     /// the default arena and patcher. The hook starts unapplied;
-    /// [`hooking::detour_by_name`](crate::detour_by_name) also applies it.
+    /// [`hooking::detour_typed_by_name`](crate::detour_typed_by_name) also
+    /// applies it.
     ///
     /// # Safety
-    /// As for [`HookBuilder::typed_detour`].
-    pub unsafe fn by_name_typed<M, D: TypedDetour<M>>(
+    /// As for [`HookBuilder::detour_typed`].
+    pub unsafe fn create_typed_by_name<M, D: TypedDetour<M>>(
         module: Option<&CStr>,
         symbol: &CStr,
         detour: D,
     ) -> Result<SavedRegisterHook<'static>> {
-        unsafe { HookBuilder::symbol(module, symbol).typed_detour(detour) }
+        unsafe { HookBuilder::symbol(module, symbol).detour_typed(detour) }
     }
 }
 
 impl SavedRegisterHook<'_> {
     /// Replace the detour with a [`TypedDetour`], as
-    /// [`HookBuilder::typed_detour`] installs. Takes effect on the next call.
+    /// [`HookBuilder::detour_typed`] installs. Takes effect on the next call.
     ///
     /// # Safety
     /// The closure's types must match the hooked function's signature.
@@ -228,11 +242,15 @@ impl Call<'_> {
     /// types, and returns its result as `R`.
     ///
     /// ```no_run
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
     /// use hooking::Call;
     /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
+    /// let add = NonNull::new(add as *mut c_void).unwrap();
     /// // Run the original on each half of the arguments, and sum the results.
     /// let hook = unsafe {
-    ///     hooking::detour(add as *mut u8, |call: &Call, a: u64, b: u64| -> Option<u64> {
+    ///     hooking::detour_typed(add, |call: &Call, a: u64, b: u64| -> Option<u64> {
     ///         let first: u64 = call.call_original((a / 2, b / 2)).ok()?;
     ///         let second: u64 = call.call_original((a - a / 2, b - b / 2)).ok()?;
     ///         Some(first + second)

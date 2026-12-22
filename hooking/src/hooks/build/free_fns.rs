@@ -1,7 +1,10 @@
-//! The one-call detours: each creates a hook with a [`Hook`] constructor and
-//! applies it before returning.
+//! The one-call detours: each creates a hook and applies it before
+//! returning. They are named `detour_`, the kind of detour, and `_by_name`
+//! when the target is a symbol; the [`HookBuilder`](crate::HookBuilder)
+//! terminal of the same name makes the same hook unapplied.
 
-use core::ffi::CStr;
+use core::ffi::{CStr, c_void};
+use core::ptr::NonNull;
 
 use crate::error::Result;
 
@@ -34,6 +37,9 @@ use crate::hooks::typed::TypedDetour;
 /// [`Hook::create`].
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::Original;
 /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
 /// type AddFn = extern "C" fn(u64, u64) -> u64;
@@ -43,8 +49,9 @@ use crate::hooks::typed::TypedDetour;
 ///     let add = unsafe { ADD.get() };
 ///     add(a, b) + add(a, b)
 /// }
-/// let mut hook =
-///     unsafe { hooking::detour_raw(add as *mut u8, add_twice as *mut u8, Some(&ADD)) }.unwrap();
+/// let target = NonNull::new(add as *mut c_void).unwrap();
+/// let destination = NonNull::new(add_twice as *mut c_void).unwrap();
+/// let mut hook = unsafe { hooking::detour_raw(target, destination, Some(&ADD)) }.unwrap();
 /// assert!(hook.is_applied()); // add(6, 7) now returns 26
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
@@ -54,8 +61,8 @@ use crate::hooks::typed::TypedDetour;
 /// ([`Hook::apply_hook`]): nothing else may patch the same bytes while it is
 /// applied.
 pub unsafe fn detour_raw(
-    target: *mut u8,
-    destination: *mut u8,
+    target: NonNull<c_void>,
+    destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<Hook<'static>> {
     let hook = unsafe { Hook::create(target, destination)? };
@@ -64,39 +71,35 @@ pub unsafe fn detour_raw(
 
 /// Hooks the exported function `symbol` — in `module`, or in any loaded module
 /// for `None` — with `destination`, a function of the same signature, and
-/// applies the hook: [`Hook::by_name`] followed by
+/// applies the hook: [`Hook::create_by_name`] followed by
 /// [`apply_hook`](Hook::apply_hook). `original` is set before the hook is
 /// applied, as for [`detour_raw`].
 ///
-/// The returned hook is already applied, so there's no `apply_hook` to call.
-/// Disable it with `remove_hook` (and re-enable it with `apply_hook`), or
-/// [`guard`](crate::Guard::guard) it to remove it when the guard drops.
-/// Dropping the hook leaves the patch in place. For an unapplied hook, use
-/// [`Hook::by_name`].
-///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// extern "C" fn absolute_or_zero(n: i64) -> i64 {
 ///     n.max(0)
 /// }
-/// let mut hook = unsafe {
-///     hooking::detour_raw_by_name(None, c"labs", absolute_or_zero as *mut u8, None)
-/// }
-/// .unwrap();
+/// let destination = NonNull::new(absolute_or_zero as *mut c_void).unwrap();
+/// let mut hook =
+///     unsafe { hooking::detour_raw_by_name(None, c"labs", destination, None) }.unwrap();
 /// // labs(-5) now returns 0.
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
 ///
 /// # Safety
-/// As for [`Hook::by_name`], and as for applying the hook
+/// As for [`Hook::create_by_name`], and as for applying the hook
 /// ([`Hook::apply_hook`]): nothing else may patch the same bytes while it is
 /// applied.
 pub unsafe fn detour_raw_by_name(
     module: Option<&CStr>,
     symbol: &CStr,
-    destination: *mut u8,
+    destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<Hook<'static>> {
-    let hook = unsafe { Hook::by_name(module, symbol, destination)? };
+    let hook = unsafe { Hook::create_by_name(module, symbol, destination)? };
     unsafe { apply_setting_original(hook, original) }
 }
 
@@ -106,11 +109,11 @@ unsafe fn apply_setting_original<H: HookKind>(
     original: Option<&dyn OriginalSlot>,
 ) -> Result<H> {
     if let Some(original) = original {
-        original.set_original(hook.original_function().as_ptr());
+        original.set_original(Some(hook.original_function()));
     }
     if let Err(error) = unsafe { hook.apply_hook() } {
         if let Some(original) = original {
-            original.set_original(core::ptr::null_mut());
+            original.set_original(None);
         }
         return Err(error);
     }
@@ -123,14 +126,16 @@ unsafe fn apply_setting_original<H: HookKind>(
 ///
 /// The returned hook is already applied, so there's no `apply_hook` to call.
 /// Disable it with `remove_hook` (and re-enable it with `apply_hook`), or
-/// [`guard`](crate::Guard::guard) it to remove it when the guard drops.
-/// Dropping the hook while it is applied leaves the patch in place, and calls
-/// then go straight to the original. For an unapplied hook, use
-/// [`Hook::create_typed`].
+/// [`guard`](crate::Guard::guard) it to remove it when the guard drops. For
+/// an unapplied hook, use [`Hook::create_typed`].
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
-/// let mut hook = unsafe { hooking::detour(add as *mut u8, |a: u64, b: u64| Some(a * b)) }.unwrap();
+/// let target = NonNull::new(add as *mut c_void).unwrap();
+/// let mut hook = unsafe { hooking::detour_typed(target, |a: u64, b: u64| Some(a * b)) }.unwrap();
 /// assert!(hook.is_applied()); // add(6, 7) now returns 42
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
@@ -140,8 +145,8 @@ unsafe fn apply_setting_original<H: HookKind>(
 /// ([`Hook::apply_hook`]): nothing else may patch the
 /// same bytes while it is applied.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn detour<M, D: TypedDetour<M>>(
-    target: *mut u8,
+pub unsafe fn detour_typed<M, D: TypedDetour<M>>(
+    target: NonNull<c_void>,
     detour: D,
 ) -> Result<SavedRegisterHook<'static>> {
     let mut hook = unsafe { Hook::create_typed(target, detour)? };
@@ -151,20 +156,13 @@ pub unsafe fn detour<M, D: TypedDetour<M>>(
 
 /// Hooks the exported function `symbol` — in `module`, or in any loaded module
 /// for `None` — with a [`TypedDetour`] and applies the hook, so calls to it run
-/// `detour` as soon as this returns: [`Hook::by_name_typed`] followed by
+/// `detour` as soon as this returns: [`Hook::create_typed_by_name`] followed by
 /// [`apply_hook`](Hook::apply_hook).
-///
-/// The returned hook is already applied, so there's no `apply_hook` to call.
-/// Disable it with `remove_hook` (and re-enable it with `apply_hook`), or
-/// [`guard`](crate::Guard::guard) it to remove it when the guard drops.
-/// Dropping the hook while it is applied leaves the patch in place, and calls
-/// then go straight to the original. For an unapplied hook, use
-/// [`Hook::by_name_typed`].
 ///
 /// ```no_run
 /// use std::ffi::c_char;
 /// let mut hook = unsafe {
-///     hooking::detour_by_name(None, c"strlen", |s: *const c_char| -> Option<usize> {
+///     hooking::detour_typed_by_name(None, c"strlen", |s: *const c_char| -> Option<usize> {
 ///         if s.is_null() { Some(0) } else { None }
 ///     })
 /// }
@@ -174,16 +172,16 @@ pub unsafe fn detour<M, D: TypedDetour<M>>(
 /// ```
 ///
 /// # Safety
-/// As for [`Hook::by_name_typed`], and as for applying the hook
+/// As for [`Hook::create_typed_by_name`], and as for applying the hook
 /// ([`Hook::apply_hook`]): nothing else may patch the
 /// same bytes while it is applied.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn detour_by_name<M, D: TypedDetour<M>>(
+pub unsafe fn detour_typed_by_name<M, D: TypedDetour<M>>(
     module: Option<&CStr>,
     symbol: &CStr,
     detour: D,
 ) -> Result<SavedRegisterHook<'static>> {
-    let mut hook = unsafe { Hook::by_name_typed(module, symbol, detour)? };
+    let mut hook = unsafe { Hook::create_typed_by_name(module, symbol, detour)? };
     unsafe { hook.apply_hook()? };
     Ok(hook)
 }
@@ -194,6 +192,9 @@ pub unsafe fn detour_by_name<M, D: TypedDetour<M>>(
 /// before the hook is applied, as for [`detour_raw`].
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::Original;
 /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
 /// static ADD: Original<extern "C" fn(u64, u64) -> u64> = Original::new();
@@ -201,36 +202,36 @@ pub unsafe fn detour_by_name<M, D: TypedDetour<M>>(
 ///     let add = unsafe { ADD.get() };
 ///     add(a, b) + 1
 /// }
-/// let mut hook =
-///     unsafe { hooking::mini_detour(add as *mut u8, add_one_more as *mut u8, Some(&ADD)) }
-///         .unwrap();
+/// let target = NonNull::new(add as *mut c_void).unwrap();
+/// let destination = NonNull::new(add_one_more as *mut c_void).unwrap();
+/// let mut hook = unsafe { hooking::detour_mini(target, destination, Some(&ADD)) }.unwrap();
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
 ///
 /// # Safety
 /// As for [`MiniHook::create`], and as for applying the hook.
-pub unsafe fn mini_detour(
-    target: *mut u8,
-    destination: *mut u8,
+pub unsafe fn detour_mini(
+    target: NonNull<c_void>,
+    destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<MiniHook<'static>> {
     let hook = unsafe { MiniHook::create(target, destination)? };
     unsafe { apply_setting_original(hook, original) }
 }
 
-/// As [`mini_detour`], on the exported function `symbol` in `module`, or in
-/// any loaded module for `None`: [`MiniHook::by_name`] followed by
+/// As [`detour_mini`], on the exported function `symbol` in `module`, or in
+/// any loaded module for `None`: [`MiniHook::create_by_name`] followed by
 /// [`apply_hook`](MiniHook::apply_hook).
 ///
 /// # Safety
-/// As for [`MiniHook::by_name`], and as for applying the hook.
-pub unsafe fn mini_detour_by_name(
+/// As for [`MiniHook::create_by_name`], and as for applying the hook.
+pub unsafe fn detour_mini_by_name(
     module: Option<&CStr>,
     symbol: &CStr,
-    destination: *mut u8,
+    destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<MiniHook<'static>> {
-    let hook = unsafe { MiniHook::by_name(module, symbol, destination)? };
+    let hook = unsafe { MiniHook::create_by_name(module, symbol, destination)? };
     unsafe { apply_setting_original(hook, original) }
 }
 
@@ -239,36 +240,44 @@ pub unsafe fn mini_detour_by_name(
 /// [`apply_hook`](Hook::apply_hook).
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::{DispatchResult, SavedRegs};
 /// # #[inline(never)] extern "C" fn double(a: u64) -> u64 { a * 2 }
-/// extern "C" fn dispatch(_: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult {
+/// extern "C" fn dispatch(
+///     _original: NonNull<c_void>,
+///     int_regs: *mut u64,
+///     sse_regs: *mut [u8; 16],
+/// ) -> DispatchResult {
 ///     let regs = SavedRegs { int_regs, sse_regs };
 ///     regs.write_int(0, regs.read_int(0) + 1); // double(x) now doubles x + 1
 ///     DispatchResult::Passthrough
 /// }
-/// let mut hook = unsafe { hooking::save_registers(double as *mut u8, dispatch) }.unwrap();
+/// let target = NonNull::new(double as *mut c_void).unwrap();
+/// let mut hook = unsafe { hooking::detour_save_registers(target, dispatch) }.unwrap();
 /// unsafe { hook.remove_hook().unwrap() };
 /// ```
 ///
 /// # Safety
 /// As for [`Hook::create_save_registers`], and as for applying the hook.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn save_registers(
-    target: *mut u8,
+pub unsafe fn detour_save_registers(
+    target: NonNull<c_void>,
     dispatch: SavedRegsDispatch,
 ) -> Result<SavedRegisterHook<'static>> {
     let hook = unsafe { Hook::create_save_registers(target, dispatch)? };
     unsafe { apply_setting_original(hook, None) }
 }
 
-/// As [`save_registers`], on the exported function `symbol` in `module`, or
-/// in any loaded module for `None`.
+/// As [`detour_save_registers`], on the exported function `symbol` in
+/// `module`, or in any loaded module for `None`.
 ///
 /// # Safety
 /// As for [`Hook::create_save_registers_by_name`], and as for applying the
 /// hook.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn save_registers_by_name(
+pub unsafe fn detour_save_registers_by_name(
     module: Option<&CStr>,
     symbol: &CStr,
     dispatch: SavedRegsDispatch,

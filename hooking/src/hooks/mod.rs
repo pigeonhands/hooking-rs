@@ -3,10 +3,15 @@
 //! dispatch API.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::Hook;
 //! # extern "C" fn target(a: u64) -> u64 { a }
 //! # extern "C" fn detour(a: u64) -> u64 { a + 1 }
-//! let mut hook = unsafe { Hook::create(target as *mut u8, detour as *mut u8) }.unwrap();
+//! let target = NonNull::new(target as *mut c_void).unwrap();
+//! let detour = NonNull::new(detour as *mut c_void).unwrap();
+//! let mut hook = unsafe { Hook::create(target, detour) }.unwrap();
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
@@ -26,9 +31,11 @@ mod save_registers;
 #[cfg(target_arch = "x86_64")]
 mod typed;
 
+pub use self::build::free_fns::{detour_mini, detour_mini_by_name, detour_raw, detour_raw_by_name};
 #[cfg(target_arch = "x86_64")]
-pub use self::build::free_fns::{detour, detour_by_name, save_registers, save_registers_by_name};
-pub use self::build::free_fns::{detour_raw, detour_raw_by_name, mini_detour, mini_detour_by_name};
+pub use self::build::free_fns::{
+    detour_save_registers, detour_save_registers_by_name, detour_typed, detour_typed_by_name,
+};
 #[cfg(target_arch = "x86_64")]
 pub use self::save_registers::call::{ArgError, ArgValue, Call, Outcome, ReturnValue};
 #[cfg(target_arch = "x86_64")]
@@ -39,15 +46,14 @@ pub use self::save_registers::*;
 pub use self::typed::{ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, WithCall};
 
 pub use self::build::builder::HookBuilder;
-pub use self::build::placed_code::PlacedCode;
 pub use self::build::writer::HookWriter;
 pub use self::guard::{Guard, HookGuard};
 pub use self::hook::{Hook, HookData};
-pub use self::kind::HookKind;
-pub use self::mini::{MiniHook, MiniHookData};
+pub use self::kind::{CreateHook, HookKind};
+pub use self::mini::MiniHook;
 #[cfg(feature = "native")]
 pub use self::native_hook::{
-    NativeCall, NativeDetour, NativeHook, native_detour, native_detour_by_name,
+    NativeCall, NativeDetour, NativeHook, detour_native_typed, detour_native_typed_by_name,
 };
 pub use self::original::{Original, OriginalSlot};
 pub use self::slot::SlotHook;

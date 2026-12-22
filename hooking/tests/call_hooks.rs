@@ -2,6 +2,9 @@
 //! `Signature` and return an `Outcome`.
 #![cfg(target_arch = "x86_64")]
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -39,9 +42,11 @@ fn with_scale_hook(
     detour: impl Fn(&hooking::Call) -> Outcome + Send + Sync + 'static,
     body: impl FnOnce(),
 ) {
-    let mut hook =
-        unsafe { HookBuilder::at(scale as *mut u8).save_registers_call(scale_signature(), detour) }
-            .unwrap();
+    let mut hook = unsafe {
+        HookBuilder::at(NonNull::new(scale as *mut c_void).unwrap())
+            .detour_save_registers_call(scale_signature(), detour)
+    }
+    .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     body();
     unsafe { hook.remove_hook().unwrap() };
@@ -139,9 +144,10 @@ fn set_arg_reports_what_it_cannot_write() {
 fn swaps_the_detour_while_applied() {
     let _serial = serial();
     let mut hook = unsafe {
-        HookBuilder::at(scale as *mut u8).save_registers_call(scale_signature(), |_| {
-            Outcome::Return(ReturnValue::F32(1.0))
-        })
+        HookBuilder::at(NonNull::new(scale as *mut c_void).unwrap())
+            .detour_save_registers_call(scale_signature(), |_| {
+                Outcome::Return(ReturnValue::F32(1.0))
+            })
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -166,15 +172,17 @@ extern "C" fn offset(base: *const u8, by: usize) -> *const u8 {
 fn pointers_read_and_return_as_usize() {
     let _serial = serial();
     let sig = Signature::new([ArgClass::Ptr, ArgClass::Int], ReturnClass::Ptr);
-    let mut hook = unsafe {
-        HookBuilder::at(offset as *mut u8).save_registers_call(sig, |call| {
-            let Some(ArgValue::Ptr(base)) = call.arg(0) else {
-                panic!("not a pointer");
-            };
-            Outcome::Return(ReturnValue::Ptr(base + 100))
-        })
-    }
-    .unwrap();
+    let mut hook =
+        unsafe {
+            HookBuilder::at(NonNull::new(offset as *mut c_void).unwrap())
+                .detour_save_registers_call(sig, |call| {
+                    let Some(ArgValue::Ptr(base)) = call.arg(0) else {
+                        panic!("not a pointer");
+                    };
+                    Outcome::Return(ReturnValue::Ptr(base + 100))
+                })
+        }
+        .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     let f = std::hint::black_box(offset as extern "C" fn(*const u8, usize) -> *const u8);
     assert_eq!(f(0x1000 as *const u8, 1) as usize, 0x1064);
@@ -200,14 +208,16 @@ fn int_pairs_read_and_rewrite_on_either_abi() {
     let _serial = serial();
     static SEEN: Mutex<Option<ArgValue>> = Mutex::new(None);
     let sig = Signature::new([ArgClass::Int, ArgClass::IntPair], ReturnClass::Int);
-    let mut hook = unsafe {
-        HookBuilder::at(pair_sum as *mut u8).save_registers_call(sig, |call| {
-            *SEEN.lock().unwrap() = call.arg(1);
-            call.set_arg(1, ArgValue::IntPair([10, 20])).unwrap();
-            Outcome::Passthrough
-        })
-    }
-    .unwrap();
+    let mut hook =
+        unsafe {
+            HookBuilder::at(NonNull::new(pair_sum as *mut c_void).unwrap())
+                .detour_save_registers_call(sig, |call| {
+                    *SEEN.lock().unwrap() = call.arg(1);
+                    call.set_arg(1, ArgValue::IntPair([10, 20])).unwrap();
+                    Outcome::Passthrough
+                })
+        }
+        .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     let f = std::hint::black_box(pair_sum as extern "C" fn(u64, Pair) -> u64);
     assert_eq!(f(2, Pair { lo: 1, hi: 2 }), 60);
@@ -268,17 +278,19 @@ fn int_pairs_by_value_or_reference_are_passed_to_call_original_raw() {
     let _serial = serial();
     static SEEN: Mutex<Option<ArgValue>> = Mutex::new(None);
     let sig = Signature::new([ArgClass::Int, ArgClass::IntPair], ReturnClass::Int);
-    let mut hook = unsafe {
-        HookBuilder::at(pair_sum as *mut u8).save_registers_call(sig, |call| {
-            let returned = call
-                .call_original_raw(&[ArgValue::Int(3), ArgValue::IntPair([10, 20])])
-                .unwrap();
-            // On Windows the pair is a pointer to the caller's copy: it's untouched.
-            *SEEN.lock().unwrap() = call.arg(1);
-            Outcome::Return(returned)
-        })
-    }
-    .unwrap();
+    let mut hook =
+        unsafe {
+            HookBuilder::at(NonNull::new(pair_sum as *mut c_void).unwrap())
+                .detour_save_registers_call(sig, |call| {
+                    let returned = call
+                        .call_original_raw(&[ArgValue::Int(3), ArgValue::IntPair([10, 20])])
+                        .unwrap();
+                    // On Windows the pair is a pointer to the caller's copy: it's untouched.
+                    *SEEN.lock().unwrap() = call.arg(1);
+                    Outcome::Return(returned)
+                })
+        }
+        .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     let f = std::hint::black_box(pair_sum as extern "C" fn(u64, Pair) -> u64);
     assert_eq!(f(2, Pair { lo: 1, hi: 2 }), 90);
@@ -295,7 +307,8 @@ fn signatures_with_stack_arguments_are_refused() {
     let registers = if cfg!(windows) { 4 } else { 6 };
     let sig = Signature::new(vec![ArgClass::Int; registers + 1], ReturnClass::Int);
     let result = unsafe {
-        HookBuilder::at(scale as *mut u8).save_registers_call(sig, |_| Outcome::Passthrough)
+        HookBuilder::at(NonNull::new(scale as *mut c_void).unwrap())
+            .detour_save_registers_call(sig, |_| Outcome::Passthrough)
     };
     assert!(matches!(
         result,

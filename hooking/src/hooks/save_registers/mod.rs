@@ -4,19 +4,28 @@
 //! (pass through, or override the return). Each hook carries its own dispatch.
 //!
 //! ```no_run
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
 //! use hooking::{DispatchResult, Hook, SavedRegs};
 //!
-//! extern "C" fn dispatch(_: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult {
+//! extern "C" fn dispatch(
+//!     _original: NonNull<c_void>,
+//!     int_regs: *mut u64,
+//!     sse_regs: *mut [u8; 16],
+//! ) -> DispatchResult {
 //!     let regs = SavedRegs { int_regs, sse_regs };
 //!     DispatchResult::OverrideInt(regs.read_int(0) + 1) // return arg0 + 1
 //! }
 //!
 //! # extern "C" fn target(_: u64) -> u64 { 0 }
-//! let mut hook = unsafe { Hook::create_save_registers(target as *mut u8, dispatch) }.unwrap();
+//! let target = NonNull::new(target as *mut c_void).unwrap();
+//! let mut hook = unsafe { Hook::create_save_registers(target, dispatch) }.unwrap();
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 #[cfg(not(windows))]
 mod sysv;
@@ -42,11 +51,11 @@ pub use self::hook::{Dispatch, SavedRegisterHook};
 /// original stub) and calls it — so each hook carries its own dispatch instead
 /// of sharing one global function. `data` is the entry's to interpret.
 pub(in crate::hooks) type SaveRegsEntry =
-    extern "C" fn(usize, *mut u64, *mut [u8; 16], *mut c_void) -> DispatchResult;
+    extern "C" fn(NonNull<c_void>, *mut u64, *mut [u8; 16], *mut c_void) -> DispatchResult;
 
 /// Entry adapter for a raw [`SavedRegsDispatch`]: `data` is the dispatch pointer.
 pub(in crate::hooks) extern "C" fn raw_entry(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
     data: *mut c_void,
@@ -59,8 +68,7 @@ pub(in crate::hooks) extern "C" fn raw_entry(
 /// provides this — hooking-rs only provides the trampoline that saves
 /// registers and calls it.
 ///
-/// - `original`: the original-function stub address (use it as a key to
-///   look up per-hook callback data)
+/// - `original`: the hook's original function, which also tells hooks apart
 /// - `int_regs`: pointer to [`INT_ARG_REGS`] saved integer argument
 ///   registers, readable and writable (see [`SavedRegs`] for the order)
 /// - `sse_regs`: pointer to [`SSE_ARG_REGS`] saved SSE argument registers,
@@ -68,8 +76,11 @@ pub(in crate::hooks) extern "C" fn raw_entry(
 ///
 /// The function **returns** a [`DispatchResult`] telling the trampoline what to
 /// do next (passthrough / override).
-pub type SavedRegsDispatch =
-    extern "C" fn(original: usize, int_regs: *mut u64, sse_regs: *mut [u8; 16]) -> DispatchResult;
+pub type SavedRegsDispatch = extern "C" fn(
+    original: NonNull<c_void>,
+    int_regs: *mut u64,
+    sse_regs: *mut [u8; 16],
+) -> DispatchResult;
 
 /// Pointers to the integer and SSE argument registers saved on the
 /// trampoline's stack. Valid only during a dispatch call.
@@ -212,7 +223,7 @@ impl DispatchResult {
 /// cannot unwind through the naked trampoline (which has no unwind
 /// info and would abort the process).
 extern "C" fn save_registers_dispatch_shim(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *mut u64,
     sse_regs: *mut [u8; 16],
 ) -> DispatchResult {
@@ -221,7 +232,11 @@ extern "C" fn save_registers_dispatch_shim(
         // immediately before its original stub, so read it at `original - 16`.
         // The context is baked right after the (variable-length) trampoline, so
         // it isn't necessarily 8-aligned — read it unaligned.
-        let ctx = (original - 2 * std::mem::size_of::<usize>()) as *const [usize; 2];
+        let ctx = original
+            .as_ptr()
+            .cast::<u8>()
+            .wrapping_sub(2 * std::mem::size_of::<usize>())
+            .cast::<[usize; 2]>();
         let [entry_fn, data] = unsafe { std::ptr::read_unaligned(ctx) };
         if entry_fn == 0 {
             return DispatchResult::passthrough();
@@ -261,7 +276,7 @@ pub struct CallResult {
 /// [`SavedRegsDispatch`] callback receives them. Arguments the original
 /// takes on the stack aren't passed.
 pub unsafe fn call_with_saved_regs(
-    original: usize,
+    original: NonNull<c_void>,
     int_regs: *const u64,
     sse_regs: *const [u8; 16],
 ) -> CallResult {
@@ -270,7 +285,12 @@ pub unsafe fn call_with_saved_regs(
         float_val: 0.0,
     };
     unsafe {
-        call_original_trampoline(original, int_regs, sse_regs, &mut result as *mut CallResult);
+        call_original_trampoline(
+            original.as_ptr() as usize,
+            int_regs,
+            sse_regs,
+            &mut result as *mut CallResult,
+        );
     }
     result
 }

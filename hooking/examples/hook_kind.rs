@@ -3,10 +3,13 @@
 //! The trait's constructors make the hooks generically, and as trait objects
 //! a `Hook` and a `MiniHook` can be managed together.
 
+use std::ffi::c_void;
+use std::ptr::NonNull;
+
 use std::hint::black_box;
 use std::sync::OnceLock;
 
-use hooking::{Hook, HookKind, MiniHook};
+use hooking::{CreateHook, Hook, HookKind, MiniHook};
 
 type GreetFn = extern "C" fn(u32) -> u32;
 
@@ -42,8 +45,14 @@ extern "C" fn loud_goodbye(times: u32) -> u32 {
 }
 
 /// Create any kind of hook, storing its original where the detour reads it.
-fn create<H: HookKind>(target: GreetFn, detour: GreetFn, original: &OnceLock<GreetFn>) -> H {
-    let hook = unsafe { H::create(target as *mut u8, detour as *mut u8).unwrap() };
+fn create<H: CreateHook>(target: GreetFn, detour: GreetFn, original: &OnceLock<GreetFn>) -> H {
+    let hook = unsafe {
+        H::create(
+            NonNull::new(target as *mut c_void).unwrap(),
+            NonNull::new(detour as *mut c_void).unwrap(),
+        )
+        .unwrap()
+    };
     let original_fn: GreetFn = unsafe { std::mem::transmute(hook.original_function().as_ptr()) };
     original.set(original_fn).unwrap();
     hook

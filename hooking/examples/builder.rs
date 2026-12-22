@@ -11,9 +11,12 @@
 
 // Hooks that pass the original in registers, and save-registers hooks,
 // are x86_64 only.
+
 #[cfg(target_arch = "x86_64")]
 mod example {
+    use std::ffi::c_void;
     use std::hint::black_box;
+    use std::ptr::NonNull;
 
     use hooking::{Dispatch, DispatchResult, HookBuilder, SavedRegs};
 
@@ -46,7 +49,7 @@ mod example {
 
     /// A raw save-registers dispatch for `add`: override with `arg0 - arg1`.
     extern "C" fn add_dispatch(
-        _: usize,
+        _: NonNull<c_void>,
         int_regs: *mut u64,
         sse_regs: *mut [u8; 16],
     ) -> DispatchResult {
@@ -56,8 +59,11 @@ mod example {
 
     pub fn main() {
         // 1. A plain detour with the target's signature, calling the original.
-        let mut mul_hook =
-            unsafe { HookBuilder::at(mul as *mut u8).detour_raw(mul_detour as *mut u8) }.unwrap();
+        let mut mul_hook = unsafe {
+            HookBuilder::at(NonNull::new(mul as *mut c_void).unwrap())
+                .detour_raw(NonNull::new(mul_detour as *mut c_void).unwrap())
+        }
+        .unwrap();
         unsafe { mul_hook.apply_hook().unwrap() };
         println!(
             "detour:            mul(3, 4) = {}",
@@ -66,8 +72,11 @@ mod example {
         assert_eq!(mul(black_box(3), black_box(4)), 24); // (3 * 4) * 2
 
         // 2. A raw save-registers dispatch — no knowledge of the signature.
-        let mut add_hook =
-            unsafe { HookBuilder::at(add as *mut u8).save_registers(add_dispatch) }.unwrap();
+        let mut add_hook = unsafe {
+            HookBuilder::at(NonNull::new(add as *mut c_void).unwrap())
+                .detour_save_registers(add_dispatch)
+        }
+        .unwrap();
         unsafe { add_hook.apply_hook().unwrap() };
         println!(
             "save_registers:    add(10, 4) = {}",
@@ -77,9 +86,9 @@ mod example {
 
         // 3. A closure detour.
         let mut neg_hook = unsafe {
-            HookBuilder::at(neg as *mut u8).save_registers_fn(|d: Dispatch| {
-                DispatchResult::OverrideInt(d.regs.read_int(0) + 1)
-            })
+            HookBuilder::at(NonNull::new(neg as *mut c_void).unwrap()).detour_save_registers_fn(
+                |d: Dispatch| DispatchResult::OverrideInt(d.regs.read_int(0) + 1),
+            )
         }
         .unwrap();
         unsafe { neg_hook.apply_hook().unwrap() };

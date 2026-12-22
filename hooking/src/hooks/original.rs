@@ -3,12 +3,30 @@
 
 use core::ffi::c_void;
 use core::marker::PhantomData;
+use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, Ordering};
+
+/// `function` as a function pointer of type `F`.
+///
+/// # Safety
+/// `F` must be a function pointer type that `function` can be called as.
+pub(in crate::hooks) unsafe fn function_pointer<F: Copy>(function: NonNull<c_void>) -> F {
+    const {
+        assert!(
+            size_of::<F>() == size_of::<*const c_void>(),
+            "the original is a function pointer"
+        )
+    };
+    unsafe { core::mem::transmute_copy(&function.as_ptr()) }
+}
 
 /// Where a raw detour finds the original of the function it hooks, typed as
 /// the function pointer `F`. Usually a `static`, which the detour reads:
 ///
 /// ```no_run
+/// use std::ffi::c_void;
+/// use std::ptr::NonNull;
+///
 /// use hooking::Original;
 /// # #[inline(never)] extern "C" fn add(a: u64, b: u64) -> u64 { a + b }
 /// type AddFn = extern "C" fn(u64, u64) -> u64;
@@ -18,8 +36,9 @@ use core::sync::atomic::{AtomicPtr, Ordering};
 ///     (unsafe { ADD.get() })(a, b) + 1
 /// }
 ///
-/// let hook =
-///     unsafe { hooking::detour_raw(add as *mut u8, add_one_more as *mut u8, Some(&ADD)) };
+/// let add = NonNull::new(add as *mut c_void).unwrap();
+/// let add_one_more = NonNull::new(add_one_more as *mut c_void).unwrap();
+/// let hook = unsafe { hooking::detour_raw(add, add_one_more, Some(&ADD)) };
 /// ```
 ///
 /// [`detour_raw`](crate::detour_raw) and
@@ -53,7 +72,7 @@ impl<F: Copy> Original<F> {
     pub unsafe fn get(&self) -> F {
         let function = self.function.load(Ordering::Acquire);
         debug_assert!(!function.is_null(), "Original read before it was set");
-        unsafe { Self::cast(function) }
+        unsafe { function_pointer(NonNull::new_unchecked(function)) }
     }
 
     /// The original, or `None` while it isn't set.
@@ -61,31 +80,22 @@ impl<F: Copy> Original<F> {
     /// # Safety
     /// `F` must be a function pointer type matching the hooked function.
     pub unsafe fn try_get(&self) -> Option<F> {
-        let function = self.function.load(Ordering::Acquire);
-        (!function.is_null()).then(|| unsafe { Self::cast(function) })
+        self.address()
+            .map(|function| unsafe { function_pointer(function) })
     }
 
-    /// Set the original (null clears it), as for a hook built with
+    /// Set the original (`None` clears it), as for a hook built with
     /// [`Hook::create`](crate::Hook::create): set it to
     /// [`Hook::original_function`](crate::Hook::original_function) before
     /// applying the hook.
-    pub fn set(&self, function: *mut c_void) {
+    pub fn set(&self, function: Option<NonNull<c_void>>) {
+        let function = function.map_or(core::ptr::null_mut(), NonNull::as_ptr);
         self.function.store(function, Ordering::Release);
     }
 
-    /// The original as a raw pointer, null while it isn't set.
-    pub fn as_ptr(&self) -> *mut c_void {
-        self.function.load(Ordering::Acquire)
-    }
-
-    unsafe fn cast(function: *mut c_void) -> F {
-        const {
-            assert!(
-                size_of::<F>() == size_of::<*mut c_void>(),
-                "Original<F> needs F to be a function pointer type"
-            )
-        };
-        unsafe { core::mem::transmute_copy(&function) }
+    /// The original's address, `None` while it isn't set.
+    pub fn address(&self) -> Option<NonNull<c_void>> {
+        NonNull::new(self.function.load(Ordering::Acquire))
     }
 }
 
@@ -94,18 +104,20 @@ impl<F: Copy> Original<F> {
 /// [`detour_raw_by_name`](crate::detour_raw_by_name) to set before they apply
 /// the hook. Storing needs no signature, so `None` needs no type annotation.
 pub trait OriginalSlot {
-    /// Store `function` (null clears it).
-    fn set_original(&self, function: *mut c_void);
+    /// Store `function` (`None` clears it).
+    fn set_original(&self, function: Option<NonNull<c_void>>);
 }
 
 impl<F: Copy> OriginalSlot for Original<F> {
-    fn set_original(&self, function: *mut c_void) {
+    fn set_original(&self, function: Option<NonNull<c_void>>) {
         self.set(function);
     }
 }
 
+/// Holds the original's address, null while it isn't set.
 impl OriginalSlot for AtomicPtr<c_void> {
-    fn set_original(&self, function: *mut c_void) {
+    fn set_original(&self, function: Option<NonNull<c_void>>) {
+        let function = function.map_or(core::ptr::null_mut(), NonNull::as_ptr);
         self.store(function, Ordering::Release);
     }
 }

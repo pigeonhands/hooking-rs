@@ -4,13 +4,15 @@
 //! through a hidden pointer, and x86's conventions.
 #![cfg(feature = "native")]
 
+use std::ptr::NonNull;
+
 use std::ffi::c_void;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use hooking::native::{NativeType, Signature, Struct, StructValue, Type, TypedFunction, Value};
-use hooking::{HookBuilder, HookKind, NativeCall, NativeHook};
+use hooking::{HookBuilder, HookKind, NativeCall};
 
 /// The tests patch code pages, so they run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -137,14 +139,17 @@ fn stack_arguments_are_read_and_forwarded() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&seen);
     let mut hook = unsafe {
-        HookBuilder::at(sum8 as *mut u8).native(sum8_signature(), move |call: &NativeCall| {
-            let args = call.args();
-            *record.lock().unwrap() = (0..8).map(|i| args.get::<i64>(i)).collect::<Vec<_>>();
-            match call.call_original() {
-                Value::I64(sum) => Value::I64(sum + 1000),
-                other => other,
-            }
-        })
+        HookBuilder::at(NonNull::new(sum8 as *mut c_void).unwrap()).detour_native(
+            sum8_signature(),
+            move |call: &NativeCall| {
+                let args = call.args();
+                *record.lock().unwrap() = (0..8).map(|i| args.get::<i64>(i)).collect::<Vec<_>>();
+                match call.call_original() {
+                    Value::I64(sum) => Value::I64(sum + 1000),
+                    other => other,
+                }
+            },
+        )
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -158,12 +163,15 @@ fn stack_arguments_are_read_and_forwarded() {
 fn the_original_runs_with_rewritten_arguments() {
     let _serial = serial();
     let mut hook = unsafe {
-        HookBuilder::at(sum8 as *mut u8).native(sum8_signature(), |call: &NativeCall| {
-            // Only the last argument changes: h = 8 becomes 0.
-            let mut args: Vec<Value> = (0..8).map(|i| call.args().value(i)).collect();
-            args[7] = Value::I64(0);
-            call.call_original_with(&args).unwrap()
-        })
+        HookBuilder::at(NonNull::new(sum8 as *mut c_void).unwrap()).detour_native(
+            sum8_signature(),
+            |call: &NativeCall| {
+                // Only the last argument changes: h = 8 becomes 0.
+                let mut args: Vec<Value> = (0..8).map(|i| call.args().value(i)).collect();
+                args[7] = Value::I64(0);
+                call.call_original_with(&args).unwrap()
+            },
+        )
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -188,19 +196,22 @@ fn a_struct_by_value_and_the_arguments_after_it() {
     let seen = Arc::new(Mutex::new(None));
     let record = Arc::clone(&seen);
     let mut hook = unsafe {
-        HookBuilder::at(teleport as *mut u8).native(signature, move |call: &NativeCall| {
-            let position: Vector3 = call.args().get(1);
-            let yaw: f32 = call.args().get(2);
-            *record.lock().unwrap() = Some((position, yaw));
-            // Move the call to z = 100 and let the original run.
-            let mut moved = StructValue::zeroed(vector3());
-            moved.set_field(0, Value::F32(position.x)).unwrap();
-            moved.set_field(1, Value::F32(position.y)).unwrap();
-            moved.set_field(2, Value::F32(100.0)).unwrap();
-            let mut args: Vec<Value> = (0..5).map(|i| call.args().value(i)).collect();
-            args[1] = Value::Struct(moved);
-            call.call_original_with(&args).unwrap()
-        })
+        HookBuilder::at(NonNull::new(teleport as *mut c_void).unwrap()).detour_native(
+            signature,
+            move |call: &NativeCall| {
+                let position: Vector3 = call.args().get(1);
+                let yaw: f32 = call.args().get(2);
+                *record.lock().unwrap() = Some((position, yaw));
+                // Move the call to z = 100 and let the original run.
+                let mut moved = StructValue::zeroed(vector3());
+                moved.set_field(0, Value::F32(position.x)).unwrap();
+                moved.set_field(1, Value::F32(position.y)).unwrap();
+                moved.set_field(2, Value::F32(100.0)).unwrap();
+                let mut args: Vec<Value> = (0..5).map(|i| call.args().value(i)).collect();
+                args[1] = Value::Struct(moved);
+                call.call_original_with(&args).unwrap()
+            },
+        )
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -228,13 +239,16 @@ fn a_struct_returned_through_a_hidden_pointer() {
         .build()
         .unwrap();
     let mut hook = unsafe {
-        HookBuilder::at(make_triple as *mut u8).native(signature, |call: &NativeCall| {
-            let Value::Struct(mut returned) = call.call_original() else {
-                panic!("make_triple returns a struct");
-            };
-            returned.set_field(2, Value::I64(-1)).unwrap();
-            Value::Struct(returned)
-        })
+        HookBuilder::at(NonNull::new(make_triple as *mut c_void).unwrap()).detour_native(
+            signature,
+            |call: &NativeCall| {
+                let Value::Struct(mut returned) = call.call_original() else {
+                    panic!("make_triple returns a struct");
+                };
+                returned.set_field(2, Value::I64(-1)).unwrap();
+                Value::Struct(returned)
+            },
+        )
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -250,7 +264,9 @@ fn typed_detours_get_a_typed_original() {
         let sum = unsafe { original.call((a, b)) };
         sum * 10
     };
-    let hook = unsafe { hooking::native_detour(add as *mut u8, detour) }.unwrap();
+    let hook =
+        unsafe { hooking::detour_native_typed(NonNull::new(add as *mut c_void).unwrap(), detour) }
+            .unwrap();
     assert!(hook.is_applied());
     let runs = ADD_RUNS.load(Ordering::SeqCst);
     assert_eq!(call_add(2, 3), 50);
@@ -275,7 +291,10 @@ fn a_typed_struct_argument() {
         };
         unsafe { original.call((this, doubled, yaw, a, b)) }
     };
-    let mut hook = unsafe { HookBuilder::at(teleport as *mut u8).native_typed(detour) }.unwrap();
+    let mut hook = unsafe {
+        HookBuilder::at(NonNull::new(teleport as *mut c_void).unwrap()).detour_native_typed(detour)
+    }
+    .unwrap();
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_teleport(7.0), 14.0 + 0.5 + 3.0 + 40.0);
     unsafe { hook.remove_hook().unwrap() };
@@ -291,9 +310,10 @@ fn a_panicking_detour_passes_the_call_through() {
         .unwrap();
     let expected = call_negate(9);
     let mut hook = unsafe {
-        HookBuilder::at(negate as *mut u8).native(signature, |_: &NativeCall| -> Value {
-            panic!("detour failed")
-        })
+        HookBuilder::at(NonNull::new(negate as *mut c_void).unwrap())
+            .detour_native(signature, |_: &NativeCall| -> Value {
+                panic!("detour failed")
+            })
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -311,7 +331,8 @@ fn a_wrong_return_type_passes_the_call_through() {
         .unwrap();
     let expected = call_negate(4);
     let mut hook = unsafe {
-        HookBuilder::at(negate as *mut u8).native(signature, |_: &NativeCall| Value::F64(1.0))
+        HookBuilder::at(NonNull::new(negate as *mut c_void).unwrap())
+            .detour_native(signature, |_: &NativeCall| Value::F64(1.0))
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -343,7 +364,8 @@ fn dropping_an_applied_hook_passes_calls_through() {
         })
     };
     let mut hook = unsafe {
-        HookBuilder::at(negate as *mut u8).native(signature, |_: &NativeCall| Value::I32(7))
+        HookBuilder::at(NonNull::new(negate as *mut c_void).unwrap())
+            .detour_native(signature, |_: &NativeCall| Value::I32(7))
     }
     .unwrap();
     unsafe { hook.apply_hook().unwrap() };
@@ -367,7 +389,8 @@ fn into_hook_keeps_the_detour() {
         .unwrap();
     let expected = call_negate(3);
     let hook = unsafe {
-        HookBuilder::at(negate as *mut u8).native(signature, |_: &NativeCall| Value::I32(77))
+        HookBuilder::at(NonNull::new(negate as *mut c_void).unwrap())
+            .detour_native(signature, |_: &NativeCall| Value::I32(77))
     }
     .unwrap();
     let mut hook = hook.into_hook();
@@ -381,11 +404,12 @@ fn into_hook_keeps_the_detour() {
 fn native_hooks_apply_together() {
     let _serial = serial();
     let mut sum = unsafe {
-        HookBuilder::at(sum8 as *mut u8).native(sum8_signature(), |_: &NativeCall| Value::I64(-8))
+        HookBuilder::at(NonNull::new(sum8 as *mut c_void).unwrap())
+            .detour_native(sum8_signature(), |_: &NativeCall| Value::I64(-8))
     }
     .unwrap();
     let mut negated = unsafe {
-        HookBuilder::at(negate as *mut u8).native(
+        HookBuilder::at(NonNull::new(negate as *mut c_void).unwrap()).detour_native(
             Signature::builder()
                 .arg(Type::I32)
                 .ret(Type::I32)
@@ -399,9 +423,6 @@ fn native_hooks_apply_together() {
     assert_eq!((call_sum8(), call_negate(1)), (-8, -1));
     unsafe { hooking::remove_all(&mut [&mut sum, &mut negated]).unwrap() };
     assert!(!sum.is_applied() && !negated.is_applied());
-    // A native hook is made from a signature, not a bare destination.
-    let made = unsafe { <NativeHook as HookKind>::create(negate as *mut u8, negate as *mut u8) };
-    assert!(made.is_err());
 }
 
 /// x86's other conventions, which the save-registers layer doesn't cover.
@@ -448,7 +469,8 @@ mod x86 {
     fn stdcall() {
         let _serial = serial();
         let mut hook = unsafe {
-            HookBuilder::at(scaled as *mut u8).native(three(CallConv::Stdcall), bump_first)
+            HookBuilder::at(NonNull::new(scaled as *mut c_void).unwrap())
+                .detour_native(three(CallConv::Stdcall), bump_first)
         }
         .unwrap();
         unsafe { hook.apply_hook().unwrap() };
@@ -462,7 +484,8 @@ mod x86 {
     fn fastcall() {
         let _serial = serial();
         let mut hook = unsafe {
-            HookBuilder::at(mixed as *mut u8).native(three(CallConv::Fastcall), bump_first)
+            HookBuilder::at(NonNull::new(mixed as *mut c_void).unwrap())
+                .detour_native(three(CallConv::Fastcall), bump_first)
         }
         .unwrap();
         unsafe { hook.apply_hook().unwrap() };
@@ -482,12 +505,13 @@ mod x86 {
             .build()
             .unwrap();
         let mut hook = unsafe {
-            HookBuilder::at(method as *mut u8).native(signature, |call: &NativeCall| {
-                match call.call_original() {
+            HookBuilder::at(NonNull::new(method as *mut c_void).unwrap()).detour_native(
+                signature,
+                |call: &NativeCall| match call.call_original() {
                     Value::I32(result) => Value::I32(result * 2),
                     other => other,
-                }
-            })
+                },
+            )
         }
         .unwrap();
         unsafe { hook.apply_hook().unwrap() };
