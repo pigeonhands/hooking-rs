@@ -20,6 +20,7 @@ use std::ffi::c_void;
 use stubbing::stub::{Part, Placed};
 
 use super::build::builder::HookBuilder;
+use super::build::target::HookTarget;
 use super::original::function_pointer;
 use crate::error::{HookingError, Result};
 use crate::patch::{Patch, PatchWriter};
@@ -67,7 +68,8 @@ impl Hook<'static> {
         symbol: &CStr,
         destination: NonNull<c_void>,
     ) -> Result<Self> {
-        unsafe { HookBuilder::symbol(module, symbol).detour_raw(destination) }
+        // SAFETY: the caller's contract, for the function the symbol names.
+        unsafe { Self::create(HookTarget::symbol(module, symbol)?, destination) }
     }
 
     /// Create a hook on `target` using the default arena and patcher.
@@ -76,7 +78,10 @@ impl Hook<'static> {
     /// `target` must point to the start of a function that is at least as
     /// long as the patch, and `destination` must be a function with the same
     /// signature and calling convention as `target`.
-    pub unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
+    pub unsafe fn create(
+        target: impl Into<HookTarget>,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
         unsafe { HookBuilder::at(target).detour_raw(destination) }
     }
 }

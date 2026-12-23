@@ -64,6 +64,7 @@ use native::{
 
 use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
+use crate::hooks::build::target::HookTarget;
 use crate::hooks::mini::MiniHook;
 #[cfg(target_arch = "x86_64")]
 use crate::hooks::native_resume::{Destination, ResumePlan, dispatcher, with_entered};
@@ -900,7 +901,7 @@ native_detours! {
 /// # Safety
 /// As for [`HookBuilder::detour_native_typed`], and as for applying the hook.
 pub unsafe fn detour_native_typed<Args, R, D>(
-    target: NonNull<c_void>,
+    target: impl Into<HookTarget>,
     detour: D,
 ) -> Result<NativeHook<'static>>
 where
@@ -928,7 +929,6 @@ where
     R: NativeType + 'static,
     D: NativeDetour<Args, R>,
 {
-    let mut hook = unsafe { HookBuilder::symbol(module, symbol).detour_native_typed(detour)? };
-    unsafe { hook.apply_hook()? };
-    Ok(hook)
+    // SAFETY: the caller's contract, for the function the symbol names.
+    unsafe { detour_native_typed(HookTarget::symbol(module, symbol)?, detour) }
 }

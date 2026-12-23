@@ -7,7 +7,7 @@
 //! - [`detour_save_registers_fn`](hooking::HookBuilder::detour_save_registers_fn):
 //!   a closure.
 //!
-//! Pick the target with `at` (an address) or `symbol` (an exported symbol);
+//! The target is an address here; the `pattern_target` example finds one.
 //! `detour_mini` makes a trampoline-less hook instead.
 
 // Hooks that pass the original in registers, and save-registers hooks,

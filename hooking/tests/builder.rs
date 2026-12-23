@@ -1,4 +1,4 @@
-//! `HookBuilder`'s targets (by byte pattern, by module offset) and its
+//! `HookTarget` (by byte pattern, module offset, symbol), `HookBuilder`'s
 //! `original` slot, the free `detour_mini` / `save_registers`, and
 //! `original_as`.
 
@@ -9,7 +9,7 @@ use std::hint::black_box;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use hooking::{HookBuilder, HookingError, Original};
+use hooking::{HookBuilder, HookTarget, HookingError, Original};
 use stubbing::module::{Module, ModuleInfo, Pattern};
 
 type BinaryFn = extern "C" fn(u64, u64) -> u64;
@@ -101,7 +101,7 @@ fn a_pattern_finds_the_function_to_hook() {
     let expected = call(by_pattern, 3, 5);
 
     let mut hook = unsafe {
-        HookBuilder::pattern(Some(&module), &pattern)
+        HookBuilder::at(HookTarget::pattern(Some(&module), &pattern).unwrap())
             .original(&PATTERN_ORIGINAL)
             .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
     }
@@ -126,21 +126,20 @@ fn a_missing_pattern_is_an_error() {
         })
         .collect();
     let pattern = bytes.join(" ");
-    let error = unsafe {
-        HookBuilder::pattern(Some(&module), &pattern)
-            .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
-    }
-    .unwrap_err();
+    let error = HookTarget::pattern(Some(&module), &pattern).unwrap_err();
     assert!(
         matches!(error, HookingError::PatternNotFound { .. }),
         "{error}"
     );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "pattern {pattern:?} not found in {}",
+            module.to_str().unwrap()
+        )
+    );
 
-    let error = unsafe {
-        HookBuilder::pattern(Some(&module), "48 8B ZZ")
-            .detour_raw(NonNull::new(pattern_detour as *mut c_void).unwrap())
-    }
-    .unwrap_err();
+    let error = HookTarget::pattern(Some(&module), "48 8B ZZ").unwrap_err();
     assert!(matches!(error, HookingError::Pattern(_)), "{error}");
 }
 
@@ -159,7 +158,7 @@ fn an_offset_finds_the_function_to_hook() {
     let expected = call(by_offset, 4, 6);
 
     let mut hook = unsafe {
-        HookBuilder::at_offset(Some(&module), offset)
+        HookBuilder::at(HookTarget::module_offset(Some(&module), offset).unwrap())
             .original(&OFFSET_ORIGINAL)
             .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
     }
@@ -168,11 +167,7 @@ fn an_offset_finds_the_function_to_hook() {
     assert_eq!(call(by_offset, 4, 6), expected.wrapping_mul(2));
     unsafe { hook.remove_hook().unwrap() };
 
-    let error = unsafe {
-        HookBuilder::at_offset(Some(&module), info.size)
-            .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
-    }
-    .unwrap_err();
+    let error = HookTarget::module_offset(Some(&module), info.size).unwrap_err();
     assert!(
         matches!(error, HookingError::OffsetOutsideModule { .. }),
         "{error}"
@@ -303,7 +298,7 @@ fn no_module_is_the_main_program() {
     let main = ModuleInfo::main_program().unwrap();
     let offset = in_main_program as *const () as usize - main.base;
     let hook = unsafe {
-        HookBuilder::at_offset(None, offset)
+        HookBuilder::at(HookTarget::module_offset(None, offset).unwrap())
             .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
     }
     .unwrap();
@@ -315,7 +310,7 @@ fn no_module_is_the_main_program() {
     let _unhooked = lock_by_pattern();
     let pattern = unique_pattern(&main, by_pattern);
     let hook = unsafe {
-        HookBuilder::pattern(None, &pattern)
+        HookBuilder::at(HookTarget::pattern(None, &pattern).unwrap())
             .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
     }
     .unwrap();
@@ -333,8 +328,8 @@ extern "C" fn step_detour(a: u64, b: u64) -> u64 {
 }
 
 /// A call site, as a pattern would find it: `call rel32` to `called`, with a
-/// byte before it. `offset` skips to the operand and `follow_rel32` goes to
-/// the function called.
+/// byte before it. `offset` skips to the call and `follow_call` goes to the
+/// function called.
 #[test]
 fn steps_lead_from_a_call_site_to_the_function_called() {
     use hooking::arena::CodeArena;
@@ -354,10 +349,12 @@ fn steps_lead_from_a_call_site_to_the_function_called() {
         .unwrap();
 
     let expected = call(called, 2, 9);
+    let site = HookTarget::from(site.cast());
+    // SAFETY: the five bytes of the call are placed there.
+    let target = unsafe { site.offset(1).follow_call() };
+    assert_eq!(target.address(), callee);
     let mut hook = unsafe {
-        HookBuilder::at(site.cast())
-            .offset(2)
-            .follow_rel32()
+        HookBuilder::at(target)
             .original(&STEP_ORIGINAL)
             .detour_mini(NonNull::new(step_detour as *mut c_void).unwrap())
     }
@@ -367,15 +364,79 @@ fn steps_lead_from_a_call_site_to_the_function_called() {
     assert_eq!(call(called, 2, 9), expected.wrapping_add(3));
     unsafe { hook.remove_hook().unwrap() };
 
-    // Steps apply in order: back two bytes from the operand is the site.
-    let hook = unsafe {
-        HookBuilder::at(site.cast())
-            .offset(2)
-            .offset(-2)
-            .offset(2)
-            .follow_rel32()
-            .detour_mini(NonNull::new(offset_detour as *mut c_void).unwrap())
+    // Steps apply in order, as many as it takes.
+    let mut there_and_back = site;
+    for _ in 0..20 {
+        there_and_back = there_and_back.offset(2).offset(-2);
     }
-    .unwrap();
-    assert_eq!(hook.target().as_ptr() as usize, callee);
+    assert_eq!(there_and_back, site);
+    // SAFETY: as above, from the call's operand.
+    assert_eq!(unsafe { site.offset(2).follow_rel32() }, target);
+}
+
+/// Whatever makes a hook refuses a null target, reading nothing there.
+#[test]
+fn a_null_target_is_refused() {
+    let detour = NonNull::new(offset_detour as *mut c_void).unwrap();
+    let address = detour.as_ptr() as isize;
+    let null = HookTarget::from(detour).offset(-address);
+    let errors = unsafe {
+        [
+            hooking::Hook::create(null, detour).unwrap_err(),
+            hooking::MiniHook::create(null, detour).unwrap_err(),
+            hooking::detour_raw(null, detour, None).unwrap_err(),
+            hooking::detour_mini(null, detour, None).unwrap_err(),
+        ]
+    };
+    for error in errors {
+        assert!(matches!(error, HookingError::InvalidTarget(0)), "{error}");
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        let error = unsafe { hooking::detour_typed(null, |a: u64| Some(a)) }.unwrap_err();
+        assert!(matches!(error, HookingError::InvalidTarget(0)), "{error}");
+    }
+}
+
+/// A symbol is looked for in the module named, and the functions that take
+/// a name hook the address the target finds.
+#[test]
+fn a_symbol_is_found_by_target_and_by_name() {
+    let (module, name) = if cfg!(windows) {
+        (c"kernel32.dll", c"GetTickCount")
+    } else {
+        (c"libc.so.6", c"labs")
+    };
+    let anywhere = HookTarget::symbol(None, name).unwrap();
+    let detour = NonNull::new(offset_detour as *mut c_void).unwrap();
+    let hook = unsafe { hooking::Hook::create_by_name(None, name, detour) }.unwrap();
+    assert_eq!(hook.target().as_ptr() as usize, anywhere.address());
+    let mini = unsafe { hooking::MiniHook::create_by_name(None, name, detour) }.unwrap();
+    assert_eq!(mini.target(), hook.target());
+    assert!(HookTarget::symbol(Some(module), name).is_ok());
+
+    let missing = c"hooking_no_such_symbol_5f1c";
+    let by_target = HookTarget::symbol(None, missing).unwrap_err();
+    let by_name = unsafe { hooking::Hook::create_by_name(None, missing, detour) }.unwrap_err();
+    assert!(matches!(by_target, HookingError::MemoryError(_)));
+    assert_eq!(by_target.to_string(), by_name.to_string());
+}
+
+/// The builder is `Copy`: one configuration serves several hooks.
+#[test]
+fn a_builder_can_be_used_again() {
+    let target = NonNull::new(with_slot as *mut c_void).unwrap();
+    let detour = NonNull::new(slot_detour as *mut c_void).unwrap();
+    let builder = HookBuilder::at(target).context(5);
+    let first = unsafe { builder.detour_raw(detour) }.unwrap();
+    let second = unsafe { builder.detour_mini(detour) }.unwrap();
+    assert_eq!(first.target(), second.target());
+    // SAFETY: both are originals of hooks.
+    let contexts = unsafe {
+        [
+            hooking::hook_context(first.original_function()),
+            hooking::hook_context(second.original_function()),
+        ]
+    };
+    assert_eq!(contexts, [5, 5]);
 }

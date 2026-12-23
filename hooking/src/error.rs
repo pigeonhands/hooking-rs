@@ -52,7 +52,7 @@ pub enum HookingError {
     },
 
     /// A byte pattern given to
-    /// [`HookBuilder::pattern`](crate::HookBuilder::pattern) couldn't be
+    /// [`HookTarget::pattern`](crate::HookTarget::pattern) couldn't be
     /// parsed.
     #[error(transparent)]
     Pattern(#[from] stubbing::module::PatternError),
@@ -67,8 +67,8 @@ pub enum HookingError {
     },
 
     /// An offset given to
-    /// [`HookBuilder::at_offset`](crate::HookBuilder::at_offset) is past the
-    /// end of its module.
+    /// [`HookTarget::module_offset`](crate::HookTarget::module_offset) is
+    /// past the end of its module.
     #[error("offset {offset:#x} is outside {module}")]
     OffsetOutsideModule {
         /// The module.

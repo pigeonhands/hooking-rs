@@ -1,13 +1,15 @@
 //! The one-call detours: each creates a hook and applies it before
 //! returning. They are named `detour_`, the kind of detour, and `_by_name`
 //! when the target is a symbol; the [`HookBuilder`](crate::HookBuilder)
-//! terminal of the same name makes the same hook unapplied.
+//! terminal of the same name makes the same hook unapplied. The target of the
+//! others is an address or any other [`HookTarget`].
 
 use core::ffi::{CStr, c_void};
 use core::ptr::NonNull;
 
 use crate::error::Result;
 
+use crate::hooks::build::target::HookTarget;
 use crate::hooks::hook::Hook;
 use crate::hooks::kind::HookKind;
 use crate::hooks::mini::MiniHook;
@@ -61,7 +63,7 @@ use crate::hooks::typed::TypedDetour;
 /// ([`Hook::apply_hook`]): nothing else may patch the same bytes while it is
 /// applied.
 pub unsafe fn detour_raw(
-    target: NonNull<c_void>,
+    target: impl Into<HookTarget>,
     destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<Hook<'static>> {
@@ -99,8 +101,8 @@ pub unsafe fn detour_raw_by_name(
     destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<Hook<'static>> {
-    let hook = unsafe { Hook::create_by_name(module, symbol, destination)? };
-    unsafe { apply_setting_original(hook, original) }
+    // SAFETY: the caller's contract, for the function the symbol names.
+    unsafe { detour_raw(HookTarget::symbol(module, symbol)?, destination, original) }
 }
 
 /// Set `original`, then apply `hook`; clear `original` again if that fails.
@@ -146,7 +148,7 @@ unsafe fn apply_setting_original<H: HookKind>(
 /// same bytes while it is applied.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn detour_typed<M, D: TypedDetour<M>>(
-    target: NonNull<c_void>,
+    target: impl Into<HookTarget>,
     detour: D,
 ) -> Result<SavedRegisterHook<'static>> {
     let mut hook = unsafe { Hook::create_typed(target, detour)? };
@@ -181,9 +183,8 @@ pub unsafe fn detour_typed_by_name<M, D: TypedDetour<M>>(
     symbol: &CStr,
     detour: D,
 ) -> Result<SavedRegisterHook<'static>> {
-    let mut hook = unsafe { Hook::create_typed_by_name(module, symbol, detour)? };
-    unsafe { hook.apply_hook()? };
-    Ok(hook)
+    // SAFETY: the caller's contract, for the function the symbol names.
+    unsafe { detour_typed(HookTarget::symbol(module, symbol)?, detour) }
 }
 
 /// Hooks the function at `target` with a [`MiniHook`] jumping straight to
@@ -211,7 +212,7 @@ pub unsafe fn detour_typed_by_name<M, D: TypedDetour<M>>(
 /// # Safety
 /// As for [`MiniHook::create`], and as for applying the hook.
 pub unsafe fn detour_mini(
-    target: NonNull<c_void>,
+    target: impl Into<HookTarget>,
     destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<MiniHook<'static>> {
@@ -231,8 +232,8 @@ pub unsafe fn detour_mini_by_name(
     destination: NonNull<c_void>,
     original: Option<&dyn OriginalSlot>,
 ) -> Result<MiniHook<'static>> {
-    let hook = unsafe { MiniHook::create_by_name(module, symbol, destination)? };
-    unsafe { apply_setting_original(hook, original) }
+    // SAFETY: the caller's contract, for the function the symbol names.
+    unsafe { detour_mini(HookTarget::symbol(module, symbol)?, destination, original) }
 }
 
 /// Hooks the function at `target` with a save-registers hook calling
@@ -264,7 +265,7 @@ pub unsafe fn detour_mini_by_name(
 /// As for [`Hook::create_save_registers`], and as for applying the hook.
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn detour_save_registers(
-    target: NonNull<c_void>,
+    target: impl Into<HookTarget>,
     dispatch: SavedRegsDispatch,
 ) -> Result<SavedRegisterHook<'static>> {
     let hook = unsafe { Hook::create_save_registers(target, dispatch)? };
@@ -283,6 +284,6 @@ pub unsafe fn detour_save_registers_by_name(
     symbol: &CStr,
     dispatch: SavedRegsDispatch,
 ) -> Result<SavedRegisterHook<'static>> {
-    let hook = unsafe { Hook::create_save_registers_by_name(module, symbol, dispatch)? };
-    unsafe { apply_setting_original(hook, None) }
+    // SAFETY: the caller's contract, for the function the symbol names.
+    unsafe { detour_save_registers(HookTarget::symbol(module, symbol)?, dispatch) }
 }

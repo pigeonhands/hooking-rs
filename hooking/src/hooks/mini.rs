@@ -18,6 +18,7 @@ use std::ptr::NonNull;
 
 use super::HookWriter;
 use super::build::builder::HookBuilder;
+use super::build::target::HookTarget;
 use super::build::writer::decodable_code;
 use super::context::{HookWords, original_after_words};
 use super::original::function_pointer;
@@ -63,14 +64,18 @@ impl MiniHook<'static> {
         symbol: &CStr,
         destination: NonNull<c_void>,
     ) -> Result<Self> {
-        unsafe { HookBuilder::symbol(module, symbol).detour_mini(destination) }
+        // SAFETY: the caller's contract, for the function the symbol names.
+        unsafe { Self::create(HookTarget::symbol(module, symbol)?, destination) }
     }
 
     /// Create a mini hook on `target` using the default arena and patcher.
     ///
     /// # Safety
     /// As for [`Hook::create`](super::Hook::create).
-    pub unsafe fn create(target: NonNull<c_void>, destination: NonNull<c_void>) -> Result<Self> {
+    pub unsafe fn create(
+        target: impl Into<HookTarget>,
+        destination: NonNull<c_void>,
+    ) -> Result<Self> {
         unsafe { HookBuilder::at(target).detour_mini(destination) }
     }
 }

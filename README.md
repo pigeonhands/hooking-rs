@@ -49,10 +49,11 @@ or the `HookBuilder` method `detour_<kind>`, makes the same hook without applyin
   `detour_mini` does the same with a `MiniHook`, which has no trampoline.
 - **Attribute macros** (`macros` feature): `#[hook]` and `#[mini_hook]` turn a function into
   the detour of an exported function and generate `enable_hook` / `disable_hook`.
-- **`HookBuilder`**: pick a target (`at` an address, an exported `symbol`, the first match of a
-  byte `pattern`, or `at_offset` into a module), step on from it (`offset`, `follow_rel32`),
-  set options (`original`, `context`, `register_convention`, `with_writer`), then name the
-  detour.
+- **`HookBuilder`**: hook `at` a target, with options (`original`, `context`,
+  `register_convention`, `with_writer`), and name the detour.
+- **`HookTarget`**: what all of these hook. An address is one, or it is found by exported
+  `symbol`, by the first match of a byte `pattern`, or as a `module_offset`, and moved on from
+  there (`offset`, `follow_call`).
 - **Signature-aware hooks** (x86_64): `HookBuilder::detour_save_registers_call` takes a
   `Signature` built at run time and gives the detour a `Call` with typed arguments by position.
   Typed detours are built on it.
@@ -301,7 +302,7 @@ fn main() -> hooking::Result<()> {
 }
 ```
 
-## `HookBuilder`: targets, steps and options
+## `HookBuilder` and `HookTarget`: targets and options
 
 ```rust
 use std::ffi::c_void;
@@ -309,7 +310,7 @@ use std::hint::black_box;
 use std::ptr::NonNull;
 
 use hooking::module::ModuleInfo;
-use hooking::{HookBuilder, Original};
+use hooking::{HookBuilder, HookTarget, Original};
 
 type ScoreFn = extern "C" fn(u64) -> u64;
 
@@ -334,8 +335,10 @@ fn main() -> hooking::Result<()> {
     let main_program = ModuleInfo::main_program().expect("the main program is loaded");
     let offset = score as *const () as usize - main_program.base;
 
+    let target = HookTarget::module_offset(None, offset)?;
+
     let mut hook = unsafe {
-        HookBuilder::at_offset(None, offset)
+        HookBuilder::at(target)
             .original(&SCORE) // set when the hook is made, before it can be applied
             .detour_mini(destination)?
     };
@@ -346,17 +349,35 @@ fn main() -> hooking::Result<()> {
 }
 ```
 
-| Target | Hooks |
-| ------| ------|
-| `HookBuilder::at(address)` | The function at an address |
-| `HookBuilder::symbol(module, name)` | An exported symbol, of one module or (with `None`) of any loaded one |
-| `HookBuilder::pattern(module, "48 8B ?? ?? E8")` | The first match of a byte pattern in a module's code; `??` matches any byte |
-| `HookBuilder::at_offset(module, offset)` | An offset from a module's base |
+Everything that hooks an address (`HookBuilder::at`, `detour_typed`, `Hook::create`, ...) takes
+either the address, as a `NonNull<c_void>`, or a `HookTarget`:
 
-For `pattern` and `at_offset`, a module of `None` is the main program. A target can be stepped
-on from: `.offset(bytes)` moves it, and `.follow_rel32()` reads the 32-bit relative operand it
-points at and goes where that leads. A pattern that matches a call site reaches the function
-called with `HookBuilder::pattern(None, "E8 ?? ?? ?? ?? 48 8B D8").offset(1).follow_rel32()`.
+| Target | Is |
+| ------| ------|
+| `HookTarget::symbol(module, name)` | An exported symbol, of one module or (with `None`) of any loaded one |
+| `HookTarget::pattern(module, "48 8B ?? ?? E8")` | The first match of a byte pattern in a module's code; `??` matches any byte |
+| `HookTarget::module_offset(module, offset)` | An offset from a module's base |
+| `target.offset(bytes)` | The target moved, as from inside a function back to its start |
+| `target.follow_call()` | Where the `call` or `jmp` at the target goes (unsafe: it reads the instruction) |
+| `target.follow_rel32()` | Where the 32-bit relative operand at the target leads (unsafe, too) |
+
+The address is found when the target is made, so its module must be loaded by then, and a
+target that isn't found is an error there. For `pattern` and `module_offset`, a module of `None`
+is the main program. A pattern that matches a call site reaches the function called:
+
+```rust,no_run
+use std::ffi::c_int;
+
+use hooking::HookTarget;
+
+fn main() -> hooking::Result<()> {
+    let call_site = HookTarget::pattern(Some(c"game.dll"), "E8 ?? ?? ?? ?? 48 8B D8")?;
+    let add_score = unsafe { call_site.follow_call() };
+    let hook = unsafe { hooking::detour_typed(add_score, |points: c_int| Some(points * 2))? };
+    hook.leak();
+    Ok(())
+}
+```
 
 | Option | Sets |
 | ------| ------|
@@ -1214,7 +1235,7 @@ has runnable examples (`cargo run -p hooking --example <name>`, with `--features
 | `hook_msgboxa` | windows | Hooking `MessageBoxA` in user32.dll, keeping the original in a `OnceLock` |
 | `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `unguard` to keep it applied |
 | `builder` | x86_64 | `HookBuilder` targets and detours, and an `original` slot |
-| `pattern_target` | all | `HookBuilder::pattern` and `at_offset`, wildcards, and `offset` / `follow_rel32` from a call site to the function called |
+| `pattern_target` | all | `HookTarget::pattern` and `module_offset`, wildcards, and `offset` / `follow_call` from a call site to the function called |
 | `batch` | all | `apply_all` / `remove_all` on mixed hook kinds, with `apply_batch` as the fallback |
 | `slot_hook` | all | `SlotHook` on a vtable entry, on any function pointer, and (linux) on an import |
 | `mini_hook` | all | `MiniHook::create`, calling the original through `original_function()` |

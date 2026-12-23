@@ -49,6 +49,7 @@ pub use self::save_registers::*;
 pub use self::typed::{ArgsOnly, HookArg, HookArgs, HookReturn, TypedDetour, WithCall};
 
 pub use self::build::builder::HookBuilder;
+pub use self::build::target::HookTarget;
 pub use self::build::writer::HookWriter;
 pub use self::context::hook_context;
 pub use self::guard::{Guard, HookGuard};
@@ -63,16 +64,6 @@ pub use self::native_hook::{
 pub use self::original::{Original, OriginalSlot};
 pub use self::slot::SlotHook;
 pub use self::transaction::{BatchChange, apply_all, apply_batch, remove_all, remove_batch};
-
-/// The address of `symbol`, in the module `module` names or in any loaded
-/// module.
-fn find_symbol(
-    module: Option<&core::ffi::CStr>,
-    symbol: &core::ffi::CStr,
-) -> crate::error::Result<core::ptr::NonNull<core::ffi::c_void>> {
-    let module = module.map(module_name).transpose()?;
-    Ok(stubbing::module::Module::find_symbol(module, symbol)?)
-}
 
 /// A module name as text.
 fn module_name(name: &core::ffi::CStr) -> crate::error::Result<&str> {

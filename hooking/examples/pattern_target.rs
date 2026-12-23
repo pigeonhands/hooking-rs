@@ -1,11 +1,11 @@
-//! `HookBuilder` targets found at run time: a byte pattern, an offset into
+//! `HookTarget`s found at run time: a byte pattern, an offset into
 //! a module, and steps from a call site to the function it calls.
 //!
-//! - `HookBuilder::pattern(module, "48 8B ?? ?? E8")` hooks the first match
+//! - `HookTarget::pattern(module, "48 8B ?? ?? E8")` finds the first match
 //!   of a byte pattern in a module's code; `??` matches any byte.
-//! - `HookBuilder::at_offset(module, offset)` hooks an address found once
+//! - `HookTarget::module_offset(module, offset)` is an address found once
 //!   in a disassembler, relative to the module's base.
-//! - `.offset(bytes)` and `.follow_rel32()` move on from what was found:
+//! - `.offset(bytes)` and `.follow_call()` move on from what was found:
 //!   from a `call` instruction to the function it calls, here.
 //! - For both, a module of `None` is the main program.
 //!
@@ -18,7 +18,7 @@ use std::ptr::NonNull;
 
 use hooking::arena::{CodeArena, DefaultArena};
 use hooking::module::ModuleInfo;
-use hooking::{HookBuilder, MiniHook, Original};
+use hooking::{HookBuilder, HookTarget, MiniHook, Original};
 
 type ScoreFn = extern "C" fn(u64) -> u64;
 
@@ -37,8 +37,11 @@ extern "C" fn bonus_score(kills: u64) -> u64 {
     score(kills) + 1_000_000
 }
 
-fn detour() -> NonNull<c_void> {
-    NonNull::new(bonus_score as *mut c_void).unwrap()
+/// A hook on `target`, which is `score`.
+fn hook_at(target: HookTarget) -> MiniHook<'static> {
+    let detour = NonNull::new(bonus_score as *mut c_void).unwrap();
+    // SAFETY: `score` has the detour's signature.
+    unsafe { HookBuilder::at(target).original(&SCORE).detour_mini(detour) }.unwrap()
 }
 
 fn call_score() -> u64 {
@@ -68,63 +71,47 @@ fn main() {
 
     // The shortest run of leading bytes that matches `score` before
     // anything else in the program.
-    let (pattern, hook) = (8..=64)
+    let (pattern, target) = (8..=64)
         .find_map(|len| {
             let pattern = leading_bytes(len);
-            let hook = unsafe {
-                HookBuilder::pattern(None, &pattern)
-                    .original(&SCORE)
-                    .detour_mini(detour())
-            }
-            .ok()?;
-            std::ptr::eq(hook.target().as_ptr().cast(), score as *const ())
-                .then_some((pattern, hook))
+            let target = HookTarget::pattern(None, &pattern).ok()?;
+            (target.address() == score as *const () as usize).then_some((pattern, target))
         })
         .expect("64 bytes of a function match it first");
     println!("pattern: {pattern}");
-    show("by pattern", hook);
+    show("by pattern", hook_at(target));
 
     // A wildcard for a byte that changes between builds.
     let mut wildcarded: Vec<&str> = pattern.split(' ').collect();
     let last = wildcarded.len() - 1;
     wildcarded[last] = "??";
     let wildcarded = wildcarded.join(" ");
-    let hook = unsafe {
-        HookBuilder::pattern(None, &wildcarded)
-            .original(&SCORE)
-            .detour_mini(detour())
-    }
-    .unwrap();
-    show("by a pattern with a wildcard", hook);
+    let target = HookTarget::pattern(None, &wildcarded).unwrap();
+    show("by a pattern with a wildcard", hook_at(target));
 
     // A pattern that matches a few bytes into the function, stepped back
     // to its start.
     let inside = leading_bytes(pattern.split(' ').count() + 4);
     let inside = inside.split_at(3 * 4).1; // drop the first four bytes
-    let hook = unsafe {
-        HookBuilder::pattern(None, inside)
-            .offset(-4)
-            .original(&SCORE)
-            .detour_mini(detour())
-    }
-    .unwrap();
-    show("by a pattern inside the function, stepped back", hook);
+    let target = HookTarget::pattern(None, inside).unwrap().offset(-4);
+    show(
+        "by a pattern inside the function, stepped back",
+        hook_at(target),
+    );
 
     // An offset from the module's base. A real one is read off a
     // disassembler; this one is worked out from where the program is loaded.
     let main_program = ModuleInfo::main_program().unwrap();
     let offset = score as *const () as usize - main_program.base;
-    let hook = unsafe {
-        HookBuilder::at_offset(None, offset)
-            .original(&SCORE)
-            .detour_mini(detour())
-    }
-    .unwrap();
-    show(&format!("at offset {offset:#x} of the main program"), hook);
+    let target = HookTarget::module_offset(None, offset).unwrap();
+    show(
+        &format!("at offset {offset:#x} of the main program"),
+        hook_at(target),
+    );
 
     // A call site: `call score`, as it would appear inside another
-    // function. The pattern finds the instruction; skipping its opcode and
-    // following its operand reaches the function called.
+    // function. A pattern finds the instruction; following it reaches the
+    // function called.
     static ARENA: DefaultArena = DefaultArena::new();
     let callee = score as *const () as usize;
     let call_site = ARENA
@@ -135,13 +122,7 @@ fn main() {
             Ok(code)
         })
         .unwrap();
-    let hook = unsafe {
-        HookBuilder::at(call_site.cast())
-            .offset(1)
-            .follow_rel32()
-            .original(&SCORE)
-            .detour_mini(detour())
-    }
-    .unwrap();
-    show("from a call site", hook);
+    // SAFETY: the call's five bytes are there.
+    let target = unsafe { HookTarget::from(call_site.cast()).follow_call() };
+    show("from a call site", hook_at(target));
 }

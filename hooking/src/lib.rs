@@ -41,14 +41,16 @@
 //! - **Pointer-slot hooks** — [`SlotHook`] swaps a function pointer (an
 //!   import's GOT / IAT entry, a vtable entry, or any other slot) with one
 //!   atomic store, instead of patching the function.
-//! - **[`HookBuilder`]** — a fluent front-end: pick a target
-//!   ([`at`](HookBuilder::at), [`symbol`](HookBuilder::symbol),
-//!   [`pattern`](HookBuilder::pattern) for a byte-pattern match in a module,
-//!   or [`at_offset`](HookBuilder::at_offset)), step on from it
-//!   ([`offset`](HookBuilder::offset),
-//!   [`follow_rel32`](HookBuilder::follow_rel32), as from a call site to the
-//!   function called), optionally name an
-//!   [`original`](HookBuilder::original) slot to fill, then a detour.
+//! - **[`HookBuilder`]** — a fluent front-end: [`at`](HookBuilder::at) a
+//!   target, optionally name an [`original`](HookBuilder::original) slot to
+//!   fill and other options, then a detour.
+//! - **[`HookTarget`]** — what all of these hook: an address, or one found by
+//!   [`symbol`](HookTarget::symbol), by a byte
+//!   [`pattern`](HookTarget::pattern) in a module, or as a
+//!   [`module_offset`](HookTarget::module_offset).
+//!   [`offset`](HookTarget::offset) and
+//!   [`follow_call`](HookTarget::follow_call) go on from there, as from a
+//!   call site to the function called.
 //! - **A context word per hook** — [`HookBuilder::context`] stores a word in
 //!   the hook, which a detour shared between hooks reads back with
 //!   [`hook_context`] from the original function it was given. It takes the
@@ -331,7 +333,7 @@ pub use stubbing::arena;
 /// Page protection, from [`stubbing`].
 pub use stubbing::mem;
 /// Finding loaded modules, their symbols and byte patterns in their code,
-/// from [`stubbing`]: what [`HookBuilder`]'s targets are resolved with.
+/// from [`stubbing`]: what [`HookTarget`] finds its addresses with.
 pub use stubbing::module;
 /// How hooked functions are patched: the patch writers and the arch-generic
 /// jump, relocation and code-window helpers (with their x86 forms in
@@ -357,8 +359,8 @@ cfg_select! {
 
 pub use error::{HookingError, Result};
 pub use hooks::{
-    BatchChange, CreateHook, Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookWriter,
-    MiniHook, Original, OriginalSlot, SlotHook, apply_all, apply_batch, detour_mini,
+    BatchChange, CreateHook, Guard, Hook, HookBuilder, HookData, HookGuard, HookKind, HookTarget,
+    HookWriter, MiniHook, Original, OriginalSlot, SlotHook, apply_all, apply_batch, detour_mini,
     detour_mini_by_name, detour_raw, detour_raw_by_name, hook_context, remove_all, remove_batch,
 };
 

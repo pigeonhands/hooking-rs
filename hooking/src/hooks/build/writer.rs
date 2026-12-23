@@ -36,15 +36,14 @@ static IN_PLACE_PATCHER: ProtectPatcher = ProtectPatcher::new();
 /// use std::ffi::c_void;
 /// use std::ptr::NonNull;
 ///
-/// use hooking::{HookBuilder, HookWriter, arena::SealedArena, patch::ProtectPatcher};
+/// use hooking::{HookBuilder, HookTarget, HookWriter, arena::SealedArena, patch::ProtectPatcher};
 /// # extern "C" fn detour(a: i64) -> i64 { a + 1 }
 /// let (arena, patcher) = (SealedArena::new(), ProtectPatcher::new());
 /// let writer = HookWriter::new(&arena).with_patcher(&patcher);
 /// let detour = NonNull::new(detour as *mut c_void).unwrap();
-/// let mut hook = unsafe {
-///     HookBuilder::symbol(None, c"labs").with_writer(writer).detour_raw(detour)
-/// }
-/// .unwrap();
+/// let labs = HookTarget::symbol(None, c"labs")?;
+/// let hook = unsafe { HookBuilder::at(labs).with_writer(writer).detour_raw(detour)? };
+/// # Ok::<(), hooking::HookingError>(())
 /// ```
 ///
 /// ```no_run

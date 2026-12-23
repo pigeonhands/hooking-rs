@@ -1,10 +1,10 @@
 //! Typed detours themselves: [`TypedDetour`] and the hooks that install one.
 
-use core::ffi::{CStr, c_void};
-use core::ptr::NonNull;
+use core::ffi::CStr;
 
 use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
+use crate::hooks::build::target::HookTarget;
 use crate::hooks::hook::Hook;
 use crate::hooks::save_registers::RegisterConvention;
 use crate::hooks::save_registers::SavedRegisterHook;
@@ -215,7 +215,7 @@ impl Hook<'static> {
     /// # Safety
     /// As for [`HookBuilder::detour_typed`].
     pub unsafe fn create_typed<M, D: TypedDetour<M>>(
-        target: NonNull<c_void>,
+        target: impl Into<HookTarget>,
         detour: D,
     ) -> Result<SavedRegisterHook<'static>> {
         unsafe { HookBuilder::at(target).detour_typed(detour) }
@@ -234,7 +234,8 @@ impl Hook<'static> {
         symbol: &CStr,
         detour: D,
     ) -> Result<SavedRegisterHook<'static>> {
-        unsafe { HookBuilder::symbol(module, symbol).detour_typed(detour) }
+        // SAFETY: the caller's contract, for the function the symbol names.
+        unsafe { Self::create_typed(HookTarget::symbol(module, symbol)?, detour) }
     }
 }
 

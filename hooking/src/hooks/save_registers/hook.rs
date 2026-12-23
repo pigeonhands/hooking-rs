@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use crate::error::{HookingError, Result};
 use crate::hooks::HookWriter;
 use crate::hooks::build::builder::HookBuilder;
+use crate::hooks::build::target::HookTarget;
 use crate::hooks::hook::Hook;
 use crate::hooks::save_registers::call::{Call, Outcome, call_detour, registers_only};
 use crate::hooks::save_registers::signature::Signature;
@@ -458,7 +459,7 @@ impl Hook<'static> {
     /// # Safety
     /// `target` must point to the start of a function.
     pub unsafe fn create_save_registers(
-        target: NonNull<c_void>,
+        target: impl Into<HookTarget>,
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'static>> {
         unsafe { HookBuilder::at(target).detour_save_registers(dispatch) }
@@ -475,7 +476,8 @@ impl Hook<'static> {
         symbol: &std::ffi::CStr,
         dispatch: SavedRegsDispatch,
     ) -> Result<SavedRegisterHook<'static>> {
-        unsafe { HookBuilder::symbol(module, symbol).detour_save_registers(dispatch) }
+        // SAFETY: the caller's contract, for the function the symbol names.
+        unsafe { Self::create_save_registers(HookTarget::symbol(module, symbol)?, dispatch) }
     }
 }
 
