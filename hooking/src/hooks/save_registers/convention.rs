@@ -65,6 +65,19 @@ impl RegisterConvention {
         }
     }
 
+    /// The convention `native` names `conv`, or `None` for those of 32-bit
+    /// x86.
+    #[cfg(feature = "native")]
+    pub(in crate::hooks) const fn of(conv: CallConv) -> Option<Self> {
+        match conv {
+            CallConv::SysV64 => Some(Self::SysV64),
+            CallConv::Win64 => Some(Self::Win64),
+            CallConv::Cdecl | CallConv::Stdcall | CallConv::Fastcall | CallConv::Thiscall => None,
+            // A convention added after this was written.
+            _ => None,
+        }
+    }
+
     /// The convention as `native` names it, and the platform flavor whose
     /// rules it is planned by.
     pub(super) const fn native(self) -> (CallConv, Flavor) {

@@ -316,3 +316,51 @@ fn signatures_with_stack_arguments_are_refused() {
     ));
     assert_eq!(call_scale(2, 1.5), 3.0, "nothing was hooked");
 }
+
+/// A detour written against `native`'s types reads and answers calls through
+/// the registers: the narrow argument keeps its sign, whatever the rest of
+/// its register holds.
+#[cfg(feature = "native")]
+#[test]
+fn a_native_signature_reads_and_answers_calls() {
+    use hooking::native::{self, Type, Value};
+
+    #[inline(never)]
+    extern "C" fn mixed(small: i16, scale: f64, big: u64) -> i32 {
+        std::hint::black_box(small) as i32 + (scale * big as f64) as i32
+    }
+
+    let _serial = serial();
+    // As text, since a `Value` may be a pointer, which isn't `Send`.
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let native = native::Signature::builder()
+        .args([Type::I16, Type::F64, Type::U64])
+        .ret(Type::I32)
+        .build()
+        .unwrap();
+    let signature = Signature::from_native(&native).unwrap();
+    let mut hook = unsafe {
+        HookBuilder::at(NonNull::new(mixed as *mut c_void).unwrap()).detour_save_registers_call(
+            signature,
+            move |call| {
+                let values = native.args().iter().enumerate().map(|(index, ty)| {
+                    let register = call.arg(index).unwrap();
+                    format!("{:?}", register.to_native(ty).unwrap())
+                });
+                SEEN.lock().unwrap().extend(values);
+                let rewritten = ArgValue::from_native(&Value::I16(-6)).unwrap();
+                call.set_arg(0, rewritten).unwrap();
+                let returned = call.call_original_forwarded_raw();
+                assert_eq!(returned.to_native(native.ret()), Some(Value::I32(4)));
+                Outcome::Return(ReturnValue::from_native(&Value::I32(-7)).unwrap())
+            },
+        )
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    let call = std::hint::black_box(mixed as extern "C" fn(i16, f64, u64) -> i32);
+    assert_eq!(call(-3, 2.5, 4), -7);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call(-3, 2.5, 4), 7);
+    assert_eq!(*SEEN.lock().unwrap(), ["I16(-3)", "F64(2.5)", "U64(4)"]);
+}

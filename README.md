@@ -523,6 +523,31 @@ System V convention, a pointer to a copy in the Windows x64 one); `ReturnClass` 
 (`ArgError::OnStack`), as the detour has only the saved registers; a native hook has no such
 limit.
 
+With the `native` feature, `Signature::from_native` makes one from a `native::Signature`, or says
+which argument isn't in registers (`NotInRegisters`), and values convert both ways. An integer is
+read at its type's width:
+
+```rust
+use hooking::native::{self, Type, Value};
+use hooking::{ArgValue, ReturnValue, Signature};
+
+fn main() -> hooking::Result<()> {
+    let native = native::Signature::builder()
+        .args([Type::Pointer, Type::I16])
+        .ret(Type::F32)
+        .build()?;
+    let signature = Signature::from_native(&native)?;
+    assert_eq!(signature.args().len(), 2);
+
+    // What `call.arg(1)` gives, as the argument it is.
+    let register = ArgValue::Int(0x1234_fffe);
+    assert_eq!(register.to_native(&Type::I16), Some(Value::I16(-2)));
+    // What to return through `Outcome::Return`.
+    assert_eq!(ReturnValue::from_native(&Value::F32(0.5)), Some(ReturnValue::F32(0.5)));
+    Ok(())
+}
+```
+
 ### Without a signature
 
 The dispatch gets the registers as the caller left them, in the convention's argument order:

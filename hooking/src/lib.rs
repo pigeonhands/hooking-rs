@@ -62,7 +62,10 @@
 //!   detour gets a [`Call`] — typed arguments by position, and
 //!   [`Call::call_original_forwarded_raw`], which runs the original at most
 //!   once — and returns an [`Outcome`]. Typed detours are built on this; use
-//!   it when the signature is only known at runtime.
+//!   it when the signature is only known at runtime. With the `native`
+//!   feature, `Signature::from_native` makes one from a [`native::Signature`]
+//!   whose arguments are all in registers, and `ArgValue` and `ReturnValue`
+//!   convert to and from a [`native::Value`].
 //! - **Native hooks** (`native` feature, x86 and x86-64) —
 //!   `HookBuilder::detour_native` takes a [`native::Signature`] and a closure
 //!   that gets each call as a `NativeCall` and returns a [`native::Value`];
@@ -373,6 +376,8 @@ pub use hooks::{
     detour_save_registers_by_name, detour_typed, detour_typed_by_name,
 };
 
+#[cfg(all(feature = "native", target_arch = "x86_64"))]
+pub use hooks::NotInRegisters;
 #[cfg(feature = "native")]
 pub use hooks::{
     NativeCall, NativeDetour, NativeHook, NativeOutcome, detour_native_typed,

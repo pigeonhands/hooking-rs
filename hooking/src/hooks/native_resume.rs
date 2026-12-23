@@ -31,7 +31,7 @@ use std::ffi::c_void;
 use std::sync::Arc;
 
 use native::abi::{ArgPlan, CallPlan, Ext, Flavor, Loc, Piece, RetPlan};
-use native::{CallConv, Function, Signature, Value};
+use native::{Function, Signature, Value};
 
 use super::save_registers::{Dispatch, DispatchResult, RegisterConvention, SavedRegs};
 
@@ -111,17 +111,9 @@ impl ResumePlan {
     /// hook of that signature can't resume a call with no frame: see
     /// [`NativeHook::is_frameless_for`](super::NativeHook::is_frameless_for).
     pub(in crate::hooks) fn new(signature: &Signature, flavor: Flavor) -> Option<Self> {
-        let convention = match signature.conv() {
-            CallConv::SysV64 => RegisterConvention::SysV64,
-            CallConv::Win64 => RegisterConvention::Win64,
-            // The 32-bit conventions, which this process's code doesn't
-            // follow: their hooks call the original from the detour.
-            CallConv::Cdecl | CallConv::Stdcall | CallConv::Fastcall | CallConv::Thiscall => {
-                return None;
-            }
-            // A convention added after this was written.
-            _ => return None,
-        };
+        // The 32-bit conventions have none, as this process's code doesn't
+        // follow them: their hooks call the original from the detour.
+        let convention = RegisterConvention::of(signature.conv())?;
         // A callback can't be variadic either: the hook isn't made at all.
         if signature.is_variadic() {
             return None;
@@ -498,7 +490,7 @@ extern "win64" fn return_arguments_win64() {
 
 #[cfg(test)]
 mod tests {
-    use native::{Struct, Type};
+    use native::{CallConv, Struct, Type};
 
     use super::*;
 

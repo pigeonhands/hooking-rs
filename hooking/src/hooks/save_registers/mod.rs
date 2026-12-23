@@ -32,6 +32,8 @@ use std::ptr::NonNull;
 pub(in crate::hooks) mod call;
 pub(in crate::hooks) mod convention;
 mod hook;
+#[cfg(feature = "native")]
+mod native_types;
 pub(in crate::hooks) mod signature;
 mod sysv;
 mod win64;
@@ -42,6 +44,8 @@ pub(in crate::hooks) use self::hook::Detour;
 pub(in crate::hooks) use self::hook::DetourInCell;
 use self::hook::save_registers_dispatch_shim;
 pub use self::hook::{Dispatch, SavedRegisterHook};
+#[cfg(feature = "native")]
+pub use self::native_types::NotInRegisters;
 
 /// The function signature the naked trampoline calls. The consumer
 /// provides this — hooking-rs only provides the trampoline that saves

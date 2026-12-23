@@ -152,6 +152,13 @@ pub enum HookingError {
         signature: crate::hooks::RegisterConvention,
     },
 
+    /// A native signature has an argument or a return value that a hook
+    /// saving registers can't read or return.
+    #[cfg(all(feature = "native", target_arch = "x86_64"))]
+    #[cfg_attr(docsrs, doc(cfg(feature = "native")))]
+    #[error("unsupported hook signature: {0}")]
+    NotInRegisters(#[from] crate::hooks::NotInRegisters),
+
     /// Building a native hook's callback or original from its signature
     /// failed.
     #[cfg(feature = "native")]
