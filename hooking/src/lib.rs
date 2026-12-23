@@ -118,7 +118,8 @@
 //!   functions ([`detour_raw`], [`detour_typed`], ...) do both. The hook
 //!   applied last runs first, and its original is the function with the
 //!   earlier hooks on it.
-//! - **Remove them in the reverse order.**
+//! - **Remove them in the reverse order**, or give all of them to one
+//!   [`remove_all`] or [`remove_batch`], in any order.
 //!
 //! Out of order, nothing is written and the call fails with
 //! [`HookingError::PatchChanged`]: `apply_hook` on a hook made before another
@@ -161,10 +162,12 @@
 //!
 //! Two more things to know:
 //!
-//! - [`apply_all`] and [`apply_batch`] take one hook per function. Two on
-//!   the same one both fit the unhooked code, so neither is refused, and the
-//!   later replaces the earlier. [`remove_all`] and [`remove_batch`] refuse
-//!   two hooks of one stack, in either order.
+//! - [`apply_all`] and [`apply_batch`] take one hook per function. Two that
+//!   change the same bytes were both made for the code without the other, so
+//!   they are refused with [`HookingError::PatchChanged`] and nothing is
+//!   written. [`remove_all`] and [`remove_batch`] take the hooks of a stack
+//!   off from the top down, and refuse when a hook they weren't given is
+//!   over one of them.
 //! - Making a hook over another fails with
 //!   [`HookingError::Stubbing`] (`RelocateFunctionTooShort`) when the new
 //!   jump doesn't fit over the one there. A jump is 5 bytes, but 2 for a

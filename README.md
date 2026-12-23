@@ -1114,8 +1114,8 @@ fn main() -> hooking::Result<()> {
 while they are stopped. It refuses, and applies nothing, when a thread can't be stopped
 (`ThreadsNotStopped`), stays inside the bytes to overwrite (`ThreadInPatchedCode`), or could
 return into them (`CallInPatchedCode`). `apply_batch` writes the same hooks without stopping
-threads, which is the fallback for those cases. Give either one hook per function: see the next
-section.
+threads, which is the fallback for those cases. Give either one hook per function: two that change
+the same bytes are refused (`PatchChanged`), as the next section explains.
 
 ## Several hooks on one function
 
@@ -1125,7 +1125,8 @@ removing the hook puts that code back. So the hooks on one function are a stack:
 1. Make and apply the first hook, and only then make and apply the second. The free functions
    (`detour_raw`, `detour_typed`, ...) do both at once.
 2. The hook applied last runs first. Its original is the function with the earlier hooks on it.
-3. Remove them in the reverse of the order they were applied.
+3. Remove them in the reverse of the order they were applied, or give all of them to one
+   `remove_all` or `remove_batch`, in any order: it takes them off from the top down.
 
 ```rust
 use std::ffi::c_void;
@@ -1190,8 +1191,8 @@ fn main() -> hooking::Result<()> {
 | `apply_hook` on a removed hook that was made over another, with that one removed too | `PatchChanged`; nothing is written | Apply the other again first, or make a new hook |
 | `remove_hook` on a hook with another over it | `PatchChanged`; both stay applied and working | Remove the one above first |
 | Dropping a `HookGuard` whose hook has another over it | The error is lost and the hook stays applied | Drop guards in reverse, or call `HookGuard::remove`, which gives the hook back with the error |
-| Two hooks on one function in one `apply_all` or `apply_batch` | **No error**: the later takes the earlier's place, which can't be removed any more | Apply them one after the other |
-| Two hooks of one stack in one `remove_all` or `remove_batch` | `PatchChanged`, in either order; both stay applied | Remove them one after the other |
+| Two hooks on one function in one `apply_all` or `apply_batch` | `PatchChanged`; nothing is written | Make and apply them one after the other |
+| `remove_all` or `remove_batch` on part of a stack, with a hook left out over one of them | `PatchChanged`; every hook stays applied | Give it that hook too, or remove that one first |
 
 Making a hook over another fails with `HookingError::Stubbing`, of a `RelocateFunctionTooShort`, when
 its jump doesn't fit over the one there. A jump is nearly always 5 bytes, and those fit over each

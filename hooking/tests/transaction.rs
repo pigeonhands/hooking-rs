@@ -238,3 +238,228 @@ fn code_changed_by_something_else_is_left_alone() {
     unsafe { patcher.write(target, &[hooked]).unwrap() };
     unsafe { hooking::remove_all(&mut [&mut hook]).unwrap() };
 }
+
+mod shared_targets {
+    use super::*;
+    use common::Hookable;
+
+    hookable_functions!(
+        overlapping = 41,
+        overlapping_detour = 42,
+        stack = 43,
+        stack_second = 44,
+        stack_third = 45,
+        with_stranger = 46,
+        under = 47
+    );
+
+    type Batch = unsafe fn(&mut [&mut dyn HookKind]) -> Result<()>;
+    const APPLY: [Batch; 2] = [hooking::apply_all, hooking::apply_batch];
+    const REMOVE: [Batch; 2] = [hooking::remove_all, hooking::remove_batch];
+
+    /// `target`'s function, with the detour of `detour`.
+    fn with_detour(target: &Hookable, detour: &Hookable) -> Hookable {
+        Hookable {
+            function: target.function,
+            detour: detour.detour,
+            original: detour.original,
+        }
+    }
+
+    fn code_of(hookable: &Hookable) -> [u8; 16] {
+        unsafe { (hookable.function as *const [u8; 16]).read() }
+    }
+
+    fn new_slot() -> NonNull<*const c_void> {
+        NonNull::from(Box::leak(Box::new(one as *const c_void)))
+    }
+
+    fn slot_hook(
+        slot: NonNull<*const c_void>,
+        destination: extern "C" fn() -> u32,
+    ) -> hooking::SlotHook {
+        let destination = NonNull::new(destination as *mut c_void).unwrap();
+        unsafe { hooking::SlotHook::create(slot, destination) }.unwrap()
+    }
+
+    #[test]
+    fn two_hooks_for_the_same_code_are_refused() {
+        let target = &overlapping::HOOKABLE;
+        let address = target.function as *const () as usize;
+        let unhooked = code_of(target);
+        let writer = HookWriter::from_static();
+        let mut first = common::hook(&writer, target);
+        let mut second = common::hook(&writer, &with_detour(target, &overlapping_detour::HOOKABLE));
+        let mut pointer = slot_hook(new_slot(), two);
+        for apply in APPLY {
+            let refused = unsafe { apply(&mut [&mut pointer, &mut first, &mut second]) };
+            assert!(
+                matches!(refused, Err(HookingError::PatchChanged { address: at }) if at == address),
+                "{refused:?}"
+            );
+            assert!(!first.is_applied() && !second.is_applied() && !pointer.is_applied());
+            assert_eq!(code_of(target), unhooked);
+        }
+        // Either is fine without the other.
+        for apply in APPLY {
+            unsafe { apply(&mut [&mut second]).unwrap() };
+            unsafe { second.remove_hook().unwrap() };
+        }
+    }
+
+    #[test]
+    fn two_hooks_for_one_slot_are_refused() {
+        extern "C" fn three() -> u32 {
+            3
+        }
+        let slot = new_slot();
+        let (mut first, mut second) = (slot_hook(slot, two), slot_hook(slot, three));
+        for apply in APPLY {
+            let refused = unsafe { apply(&mut [&mut first, &mut second]) };
+            assert!(
+                matches!(refused, Err(HookingError::SlotChanged { slot: at, expected, found })
+                    if at == slot.as_ptr() as usize
+                        && expected == one as *const () as usize
+                        && found == two as *const () as usize),
+                "{refused:?}"
+            );
+            assert!(!first.is_applied() && !second.is_applied());
+            assert_eq!(unsafe { slot.read() }, one as *const c_void);
+        }
+    }
+
+    /// A hook that patches code itself, and says where but not how.
+    struct Separate<'a>(hooking::Hook<'a>);
+
+    impl HookKind for Separate<'_> {
+        fn target(&self) -> NonNull<c_void> {
+            self.0.target()
+        }
+        fn original_function(&self) -> NonNull<c_void> {
+            self.0.original_function()
+        }
+        fn patch_len(&self) -> usize {
+            self.0.patch_len()
+        }
+        fn is_applied(&self) -> bool {
+            self.0.is_applied()
+        }
+        unsafe fn apply_hook(&mut self) -> Result<()> {
+            unsafe { self.0.apply_hook() }
+        }
+        unsafe fn remove_hook(&mut self) -> Result<()> {
+            unsafe { self.0.remove_hook() }
+        }
+    }
+
+    /// Every order of a stack of three, over each arena and patcher, with the
+    /// other threads stopped and not.
+    #[test]
+    fn a_whole_stack_is_removed_in_any_order() {
+        let target = &stack::HOOKABLE;
+        let unhooked = call(target.function, 3, 20);
+        let code = code_of(target);
+        common::for_each_writer(|writer| {
+            for remove in REMOVE {
+                for order in [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ] {
+                    let slot = new_slot();
+                    let mut pointer = slot_hook(slot, two);
+                    let mut hooks = Vec::new();
+                    for detour in [target, &stack_second::HOOKABLE, &stack_third::HOOKABLE] {
+                        let mut hook = common::hook(writer, &with_detour(target, detour));
+                        unsafe { hook.apply_hook().unwrap() };
+                        hooks.push(Some(hook));
+                    }
+                    unsafe { pointer.apply_hook().unwrap() };
+                    assert_eq!(call(target.function, 3, 20), unhooked + 3);
+
+                    let mut hooks = order.map(|index| hooks[index].take().unwrap());
+                    let [first, second, third] = &mut hooks;
+                    unsafe { remove(&mut [first, &mut pointer, second, third]).unwrap() };
+                    assert!(hooks.iter().all(|hook| !hook.is_applied()));
+                    assert!(!pointer.is_applied());
+                    assert_eq!(code_of(target), code);
+                    assert_eq!(call(target.function, 3, 20), unhooked);
+                    assert_eq!(unsafe { slot.read() }, one as *const c_void);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn slot_hooks_on_one_slot_are_removed_in_any_order() {
+        extern "C" fn three() -> u32 {
+            3
+        }
+        for remove in REMOVE {
+            for top_first in [false, true] {
+                let slot = new_slot();
+                let mut bottom = slot_hook(slot, two);
+                unsafe { bottom.apply_hook().unwrap() };
+                let mut top = slot_hook(slot, three);
+                unsafe { top.apply_hook().unwrap() };
+                let mut hooks: [&mut dyn HookKind; 2] = [&mut bottom, &mut top];
+                if top_first {
+                    hooks.reverse();
+                }
+                unsafe { remove(&mut hooks).unwrap() };
+                assert!(!bottom.is_applied() && !top.is_applied());
+                assert_eq!(unsafe { slot.read() }, one as *const c_void);
+            }
+        }
+    }
+
+    /// A hook the batch doesn't hold, between two that it does.
+    #[test]
+    fn a_stack_with_another_hook_in_it_stays() {
+        let target = &with_stranger::HOOKABLE;
+        let address = target.function as *const () as usize;
+        let writer = HookWriter::from_static();
+        let mut bottom = common::hook(&writer, target);
+        unsafe { bottom.apply_hook().unwrap() };
+        let mut stranger = common::hook(&writer, &with_detour(target, &under::HOOKABLE));
+        unsafe { stranger.apply_hook().unwrap() };
+        let mut top = common::mini_hook(&writer, &with_detour(target, &stack_third::HOOKABLE));
+        unsafe { top.apply_hook().unwrap() };
+        let hooked = code_of(target);
+
+        let slot = new_slot();
+        let mut pointer = slot_hook(slot, two);
+        unsafe { pointer.apply_hook().unwrap() };
+        for remove in REMOVE {
+            let refused = unsafe { remove(&mut [&mut pointer, &mut bottom, &mut top]) };
+            assert!(
+                matches!(refused, Err(HookingError::PatchChanged { address: at }) if at == address),
+                "{refused:?}"
+            );
+            assert!(bottom.is_applied() && top.is_applied() && pointer.is_applied());
+            assert_eq!(code_of(target), hooked);
+            assert_eq!(unsafe { slot.read() }, two as *const c_void);
+        }
+        // One that changes itself comes off first, so the rest can follow.
+        let mut top_alone = Separate({
+            unsafe { top.remove_hook().unwrap() };
+            let mut hook = common::hook(&writer, &with_detour(target, &stack_third::HOOKABLE));
+            unsafe { hook.apply_hook().unwrap() };
+            hook
+        });
+        unsafe { hooking::remove_all(&mut [&mut bottom, &mut stranger, &mut top_alone]).unwrap() };
+        assert!(!bottom.is_applied() && !stranger.is_applied() && !top_alone.is_applied());
+
+        // And two for the same code are refused whether or not a hook says
+        // how it changes it.
+        let refused = unsafe { hooking::apply_all(&mut [&mut top_alone, &mut bottom]) };
+        assert!(
+            matches!(refused, Err(HookingError::PatchChanged { .. })),
+            "{refused:?}"
+        );
+        assert!(!top_alone.is_applied() && !bottom.is_applied());
+    }
+}

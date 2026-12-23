@@ -15,6 +15,7 @@
 //! unsafe { hook.apply_hook().unwrap() };
 //! ```
 
+mod batch_plan;
 mod build;
 mod context;
 mod guard;
