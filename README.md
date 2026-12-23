@@ -58,7 +58,8 @@ or the `HookBuilder` method `detour_<kind>`, makes the same hook without applyin
   Typed detours are built on it.
 - **Save-registers hooks** (x86_64): hook a function without knowing its signature. The
   trampoline saves the argument registers and calls a dispatch function or closure, which reads
-  or rewrites them.
+  or rewrites them, then passes the call through, returns a value, or resumes at another
+  address. A call passed through or resumed leaves nothing of the hook on the stack.
 - **Either calling convention** (x86_64): a save-registers, signature-aware or typed hook takes
   the hooked function's `RegisterConvention`, so a Linux process can hook Windows x64 code (as
   under Wine) and the reverse.
@@ -572,6 +573,81 @@ A `SavedRegisterHook`'s detour can be swapped with `set_detour`, `set_dispatch`,
 The hook keeps a replaced closure, as a call that read it may still be running it. A panic in
 a closure detour passes the call through to the original.
 
+### Leaving no frame: `Passthrough` and `ResumeAt`
+
+What a dispatch returns decides what is on the stack while the original runs:
+
+| Outcome | The original runs | On the stack under it |
+| ------| ------| ------|
+| `DispatchResult::Passthrough` | after the hook, by a jump | the caller only |
+| `DispatchResult::ResumeAt(address)` | if the code at `address` calls it | the caller, then that code |
+| `call_with_saved_regs` in the dispatch, then an override | inside the hook | the caller, the hook's trampoline, the dispatch |
+
+For the first two the trampoline restores the argument registers (as the dispatch left them),
+the callee-saved registers and the stack pointer, and jumps: the code it jumps to finds the
+caller's return address and stack arguments where the hooked function would, and returns to
+the caller itself, whatever it returns. That matters when the original can throw. An unwinder,
+or a managed runtime walking its own frames for an exception, can't cross the hook's
+trampoline, so an exception thrown by an original the dispatch called ends the process; one
+thrown after a passthrough or a resume reaches the caller.
+
+`ResumeAt` is for the detour that needs the original's result. The code at the address is
+entered as a raw detour of the hook would be, with the original in r10 and its checksum in
+r11, so a function there reads it with `original_function_ptr()`, calls it, and changes what
+it returns. `SavedRegs::entry_stack_pointer` gives the dispatch the stack pointer the function
+was entered with, for reading or rewriting an argument passed on the stack.
+
+```rust
+use std::ffi::c_void;
+use std::hint::black_box;
+use std::panic::catch_unwind;
+use std::ptr::NonNull;
+
+use hooking::{Dispatch, DispatchResult, HookBuilder};
+
+type Divide = extern "C-unwind" fn(u64, u64) -> u64;
+
+#[inline(never)]
+extern "C-unwind" fn divide(a: u64, b: u64) -> u64 {
+    if black_box(b) == 0 {
+        panic!("{a} / 0");
+    }
+    a / b
+}
+
+/// Resumed at in place of `divide`: runs the original and rounds its result up.
+extern "C-unwind" fn divide_rounding_up(a: u64, b: u64) -> u64 {
+    let original = hooking::original_function_ptr().expect("entered from the hook");
+    let original: Divide = unsafe { std::mem::transmute(original.as_ptr()) };
+    original(a, b) + u64::from(!a.is_multiple_of(b))
+}
+
+fn main() -> hooking::Result<()> {
+    let call = black_box(divide as Divide);
+    let target = NonNull::new(divide as *mut c_void).unwrap();
+    let mut hook = unsafe {
+        HookBuilder::at(target).detour_save_registers_fn(|dispatch: Dispatch| {
+            if dispatch.regs.read_int(0) < 10 {
+                return DispatchResult::Passthrough;
+            }
+            DispatchResult::ResumeAt(divide_rounding_up as *const () as usize)
+        })?
+    };
+    unsafe { hook.apply_hook()? };
+
+    assert_eq!(call(7, 2), 3);
+    assert_eq!(call(17, 2), 9);
+    // The original's panic passes no frame of the hook's on its way here.
+    assert!(catch_unwind(|| call(17, 0)).is_err());
+
+    unsafe { hook.remove_hook()? };
+    Ok(())
+}
+```
+
+An `Outcome::ResumeAt(address)` does the same from a `Call` detour, with the arguments
+`set_arg` left.
+
 ### A function of the other calling convention
 
 These hooks save the registers of the hooked function's convention, which is the host's unless
@@ -889,7 +965,8 @@ thunk, the two words, and the relocated original.
 A `SavedRegisterHook`'s destination is one of two trampolines built into the library, one per
 calling convention. It saves the convention's argument registers, calls the hook's current
 detour with pointers to them, and then either returns the detour's value to the caller or
-restores the registers and jumps to the original.
+restores the registers and the stack pointer and jumps: to the original, or to the address
+the detour named.
 
 ## Arenas and patchers
 
@@ -966,8 +1043,9 @@ fn main() -> hooking::Result<()> {
   a shorter function the jump runs into whatever follows. A `SlotHook` on a pointer to such a
   function patches no code.
 - `pattern` hooks the first match only.
-- Hook code has no unwind information, so exceptions and backtraces may not pass through a
-  hooked function's trampoline.
+- Hook code has no unwind information, so exceptions and backtraces don't pass through a
+  hook's frames. A save-registers hook has none on the stack once it has passed a call through
+  or resumed it at an address; a detour that calls the original itself does.
 - On Linux, a `fork`ed child shares hook code and swapped pages with its parent.
 - Relocated jumps and calls through out-of-reach pointers aren't compatible with hardware
   shadow stacks (CET).
@@ -995,6 +1073,7 @@ has runnable examples (`cargo run -p hooking --example <name>`, with `--features
 | `save_registers_call` | x86_64 | `detour_save_registers_call`: typed arguments by position, `call_original_forwarded_raw` run once, float and pointer returns |
 | `save_registers_closure` | x86_64 | `detour_save_registers_fn` with a closure detour, swapped live with `set_detour` / `set_dispatch` |
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
+| `resume_at` | x86_64 | `DispatchResult::ResumeAt`: running the original from a function resumed at, so its panic unwinds to the caller |
 | `native_detour` | all (`native` feature) | `HookBuilder::detour_native` with a struct passed by value, and `detour_native_typed` with a typed original |
 | `macros` | linux (`macros` feature) | `#[hook]`, with the macro's `original_function()` and `enable_hook`/`disable_hook` |
 | `mini_hook_macro` | linux (`macros` feature) | `#[mini_hook]` on libc's `getpid`, calling the original |

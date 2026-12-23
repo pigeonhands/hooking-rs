@@ -118,6 +118,11 @@ pub enum Outcome {
     Passthrough,
     /// Return this value without running the original (again).
     Return(ReturnValue),
+    /// Jump to this address with the current arguments, in place of the
+    /// original: [`DispatchResult::ResumeAt`]. The code there returns to the
+    /// caller itself, so a result the detour already got from the original
+    /// is dropped.
+    ResumeAt(usize),
 }
 
 impl Outcome {
@@ -127,6 +132,7 @@ impl Outcome {
             (Outcome::Passthrough, None) => DispatchResult::Passthrough,
             (Outcome::Passthrough, Some(returned)) => returned.into_dispatch(),
             (Outcome::Return(value), _) => value.into_dispatch(),
+            (Outcome::ResumeAt(address), _) => DispatchResult::ResumeAt(address),
         }
     }
 }

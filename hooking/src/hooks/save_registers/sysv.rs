@@ -7,9 +7,15 @@
 use super::CallResult;
 use crate::ORIGINAL_FN_CHECKSUM_MAGIC;
 
+/// How far past the saved integer registers the hooked function's stack
+/// pointer at entry is: the six registers, then the saved `rax`, `rbp` and
+/// `rbx` the trampoline pushed after it was entered.
+pub(super) const ENTRY_STACK_PAST_INT_REGS: usize = (6 + 3) * 8;
+
 /// Where a hook on a System V function sends its calls: saves the argument
 /// registers, calls the dispatch shim, and either restores them and jumps to
-/// the original or returns the override.
+/// the original (or to the address the dispatch names) or returns the
+/// override.
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn save_registers_trampoline() {
     core::arch::naked_asm!(
@@ -60,7 +66,8 @@ pub(super) unsafe extern "C" fn save_registers_trampoline() {
         // = 208, a multiple of 16: aligned for the call.
         "call {dispatch}",
 
-        // rax = discriminant (0 = passthrough, 1 = int, 2 = float), rdx = payload.
+        // rax = discriminant (0 = passthrough, 1 = int, 2 = float,
+        // 3 = resume at an address), rdx = payload.
         "test rax, rax",
         "jnz 2f",
 
@@ -93,6 +100,7 @@ pub(super) unsafe extern "C" fn save_registers_trampoline() {
         // Override the return value (payload in rdx).
         "cmp rax, 2",
         "je 3f",
+        "ja 5f",
         // An integer: payload into rax.
         "mov rax, rdx",
         "jmp 4f",
@@ -105,6 +113,39 @@ pub(super) unsafe extern "C" fn save_registers_trampoline() {
         "pop rbp",
         "pop rbx",
         "ret",
+
+        "5:",
+        // Resume at the address in rdx: restore every register as a
+        // passthrough does, and enter that address as the hook's trampoline
+        // enters a detour, with the original in r10 and its checksum in r11.
+        "mov r11, rdx",
+        "movdqu xmm0, [rsp+0x00]",
+        "movdqu xmm1, [rsp+0x10]",
+        "movdqu xmm2, [rsp+0x20]",
+        "movdqu xmm3, [rsp+0x30]",
+        "movdqu xmm4, [rsp+0x40]",
+        "movdqu xmm5, [rsp+0x50]",
+        "movdqu xmm6, [rsp+0x60]",
+        "movdqu xmm7, [rsp+0x70]",
+        "add rsp, 128",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop r8",
+        "pop r9",
+        "mov rax, [rbp-8]",
+        "mov r10, rbx",
+        "mov rsp, rbp",
+        "pop rbp",
+        "pop rbx",
+        // No register is left for the address: it waits just below the stack
+        // pointer, in the red zone, which the convention keeps intact until
+        // the jump has read it.
+        "mov [rsp-8], r11",
+        "movabs r11, {magic}",
+        "xor r11, r10",
+        "jmp [rsp-8]",
 
         "9:",
         // r10/r11 checksum mismatch: not reached through a hook.

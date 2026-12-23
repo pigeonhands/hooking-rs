@@ -72,11 +72,16 @@
 //!   and thiscall.
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
-//!   dispatch that returns a [`DispatchResult`] (pass through, or override the
-//!   return). The detour can be a raw function ([`detour_save_registers`],
-//!   [`HookBuilder::detour_save_registers`]) or a Rust closure
-//!   ([`HookBuilder::detour_save_registers_fn`]). Each hook carries its own
-//!   dispatch — no global state.
+//!   dispatch that returns a [`DispatchResult`] (pass through, override the
+//!   return, or resume at another address). The detour can be a raw function
+//!   ([`detour_save_registers`], [`HookBuilder::detour_save_registers`]) or a
+//!   Rust closure ([`HookBuilder::detour_save_registers_fn`]). Each hook
+//!   carries its own dispatch — no global state.
+//! - **No frame left behind** (x86-64) — a call passed through
+//!   ([`DispatchResult::Passthrough`]) or resumed at an address
+//!   ([`DispatchResult::ResumeAt`]) runs with nothing of the hook on the
+//!   stack, so an exception the original throws unwinds straight to its
+//!   caller. See [`DispatchResult`] for which outcomes do.
 //! - **Either calling convention** (x86-64) — the hooks that save registers
 //!   save those of the hooked function's [`RegisterConvention`], the host's
 //!   unless [`HookBuilder::register_convention`] names the other. Both are

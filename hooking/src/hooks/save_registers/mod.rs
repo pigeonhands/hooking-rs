@@ -1,7 +1,8 @@
 //! Save-registers hooks (x86-64): hook a function *without knowing its
 //! signature*. The trampoline saves the argument registers and calls a dispatch
 //! that reads/writes them through [`SavedRegs`] and returns a [`DispatchResult`]
-//! (pass through, or override the return). Each hook carries its own dispatch.
+//! (pass through, override the return, or resume at another address). Each
+//! hook carries its own dispatch.
 //!
 //! ```no_run
 //! use std::ffi::c_void;
@@ -51,7 +52,7 @@ pub use self::hook::{Dispatch, SavedRegisterHook};
 ///   each 16 bytes, readable and writable
 ///
 /// The function **returns** a [`DispatchResult`] telling the trampoline what to
-/// do next (passthrough / override).
+/// do next (passthrough / override / resume at an address).
 pub type SavedRegsDispatch = extern "C" fn(
     original: NonNull<c_void>,
     int_regs: *mut u64,
@@ -166,6 +167,39 @@ impl SavedRegs {
         self.sse_regs
     }
 
+    /// The hooked function's stack pointer as it was entered. It points at
+    /// the caller's return address; the arguments passed on the stack follow
+    /// it, past the 32 bytes of shadow space for
+    /// [`Win64`](RegisterConvention::Win64). They are the caller's own slots,
+    /// which the original reads when the call is passed through or resumed.
+    ///
+    /// ```no_run
+    /// use hooking::{Dispatch, DispatchResult, HookBuilder};
+    /// # let target = std::ptr::NonNull::dangling();
+    /// // f(a, b, c, d, e, f, g) in System V: `g` is the first stack argument.
+    /// let seventh = |dispatch: Dispatch| {
+    ///     // The registers are the ones this dispatch was given.
+    ///     let stack = unsafe { dispatch.regs.entry_stack_pointer() };
+    ///     let g = unsafe { stack.add(1).read() };
+    ///     DispatchResult::OverrideInt(g as u64)
+    /// };
+    /// let hook = unsafe { HookBuilder::at(target).detour_save_registers_fn(seventh) };
+    /// ```
+    ///
+    /// # Safety
+    /// The registers must be the ones a hook's trampoline saved, for a
+    /// dispatch that is still running: the address is worked out from where
+    /// the trampoline keeps them.
+    pub unsafe fn entry_stack_pointer(&self) -> *mut usize {
+        let past_int_regs = match self.convention {
+            RegisterConvention::SysV64 => sysv::ENTRY_STACK_PAST_INT_REGS,
+            RegisterConvention::Win64 => win64::ENTRY_STACK_PAST_INT_REGS,
+        };
+        // SAFETY: the trampoline's frame holds the registers and, that far
+        // past them, the return address it was entered with.
+        unsafe { self.int_regs.byte_add(past_int_regs).cast() }
+    }
+
     /// Read integer argument register `index`, in the order listed on
     /// [`SavedRegs`].
     pub fn read_int(&self, index: u8) -> u64 {
@@ -230,9 +264,25 @@ impl SavedRegs {
 ///
 /// Returned **by value** from a [`SavedRegsDispatch`]. The layout is fixed
 /// (`#[repr(C, u64)]`): a `u64` discriminant (0 = passthrough, 1 = override int,
-/// 2 = override float) followed by the payload, so the System V trampoline reads
-/// the discriminant from `rax` and the payload from `rdx`. On Win64 the 16-byte
-/// value comes back through the hidden return pointer the trampoline provides.
+/// 2 = override float, 3 = resume at an address) followed by the payload, so
+/// the trampoline reads the discriminant from `rax` and the payload from
+/// `rdx`.
+///
+/// # Which outcomes leave no frame
+///
+/// [`Passthrough`](Self::Passthrough) and [`ResumeAt`](Self::ResumeAt) end
+/// the hook before the next code runs: the trampoline restores the argument
+/// registers (as the dispatch left them) and the stack pointer, and jumps.
+/// The code jumped to sees the caller's return address and stack arguments
+/// exactly as the hooked function would have, and returns to the caller
+/// itself, so its return value needs no handling, whatever its type. Nothing
+/// of the hook is on the stack while it runs, which matters when it may
+/// throw or unwind: an unwinder, or a managed runtime's exception handling,
+/// walks from that code straight to the real caller.
+///
+/// A dispatch that calls the original itself
+/// ([`call_with_saved_regs`]) does have its frames under the original, and
+/// an exception the original throws can't cross them.
 ///
 /// Under the `reflect` feature it derives `facet::Facet` so a consumer (e.g. a
 /// scripting runtime) can register it as a native enum and return it directly.
@@ -246,6 +296,58 @@ pub enum DispatchResult {
     OverrideInt(u64),
     /// Return immediately with this value in `xmm0`.
     OverrideFloat(f64),
+    /// Restore all saved registers, as a passthrough does, and jump to this
+    /// address instead of the original function.
+    ///
+    /// The code there is entered as the hooked function was: the argument
+    /// registers as the dispatch left them, the caller's stack pointer,
+    /// return address and stack arguments, and the callee-saved registers.
+    /// It is also entered as a raw detour of this hook would be, with the
+    /// hook's original function (what the dispatch got as `original`) in
+    /// `r10` and its checksum in `r11`: a function there reads it with
+    /// [`original_function_ptr`](crate::original_function_ptr), so one
+    /// function can serve every hook, call the original, and read the
+    /// hook's [context word](crate::hook_context) from it. `rax` is the
+    /// caller's for a System V function (a variadic callee reads `al`), and
+    /// not kept for a [`Win64`](RegisterConvention::Win64) one.
+    ///
+    /// The address must be code that takes the hooked function's arguments
+    /// in its convention, and returns as it would.
+    ///
+    /// ```
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
+    /// use hooking::{Dispatch, DispatchResult, HookBuilder};
+    ///
+    /// #[inline(never)]
+    /// extern "C" fn area(width: u64, height: u64) -> u64 {
+    ///     std::hint::black_box(width) * height
+    /// }
+    /// #[inline(never)]
+    /// extern "C" fn perimeter(width: u64, height: u64) -> u64 {
+    ///     2 * (std::hint::black_box(width) + height)
+    /// }
+    /// let call = std::hint::black_box(area as extern "C" fn(u64, u64) -> u64);
+    ///
+    /// let target = NonNull::new(area as *mut c_void).unwrap();
+    /// let mut hook = unsafe {
+    ///     HookBuilder::at(target).detour_save_registers_fn(|dispatch: Dispatch| {
+    ///         if dispatch.regs.read_int(0) == 0 {
+    ///             return DispatchResult::Passthrough;
+    ///         }
+    ///         // `perimeter` runs in place of `area`, with the same arguments,
+    ///         // and returns to `area`'s caller.
+    ///         DispatchResult::ResumeAt(perimeter as usize)
+    ///     })
+    /// }
+    /// .unwrap();
+    /// unsafe { hook.apply_hook().unwrap() };
+    /// assert_eq!(call(3, 4), 14);
+    /// unsafe { hook.remove_hook().unwrap() };
+    /// assert_eq!(call(3, 4), 12);
+    /// ```
+    ResumeAt(usize),
 }
 
 impl DispatchResult {
@@ -262,6 +364,12 @@ impl DispatchResult {
     /// Return immediately with `val` in `xmm0`.
     pub const fn override_float(val: f64) -> Self {
         Self::OverrideFloat(val)
+    }
+
+    /// Restore registers and jump to `address` instead of the original:
+    /// [`ResumeAt`](Self::ResumeAt).
+    pub fn resume_at(address: NonNull<c_void>) -> Self {
+        Self::ResumeAt(address.as_ptr() as usize)
     }
 }
 

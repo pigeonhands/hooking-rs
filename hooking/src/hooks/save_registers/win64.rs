@@ -8,9 +8,15 @@
 use super::CallResult;
 use crate::ORIGINAL_FN_CHECKSUM_MAGIC;
 
+/// How far past the saved integer registers the hooked function's stack
+/// pointer at entry is: the four registers, then the saved `rbp` and `rbx`
+/// the trampoline pushed after it was entered.
+pub(super) const ENTRY_STACK_PAST_INT_REGS: usize = (4 + 2) * 8;
+
 /// Where a hook on a Windows x64 function sends its calls: saves the
 /// argument registers, calls the dispatch shim, and either restores them and
-/// jumps to the original or returns the override.
+/// jumps to the original (or to the address the dispatch names) or returns
+/// the override.
 #[unsafe(naked)]
 pub(super) unsafe extern "C" fn save_registers_trampoline() {
     core::arch::naked_asm!(
@@ -75,7 +81,8 @@ pub(super) unsafe extern "C" fn save_registers_trampoline() {
         "add rsp, 168",
         "pop rdi",
         "pop rsi",
-        // rax = discriminant (0 = passthrough, 1 = int, 2 = float).
+        // rax = discriminant (0 = passthrough, 1 = int, 2 = float,
+        // 3 = resume at an address), rdx = payload.
         "test rax, rax",
         "jnz 2f",
         // Passthrough: restore every argument register and jump to the
@@ -98,6 +105,7 @@ pub(super) unsafe extern "C" fn save_registers_trampoline() {
         // Override the return value (payload in rdx).
         "cmp rax, 2",
         "je 3f",
+        "ja 5f",
         // An integer: payload into rax.
         "mov rax, rdx",
         "jmp 4f",
@@ -110,6 +118,29 @@ pub(super) unsafe extern "C" fn save_registers_trampoline() {
         "pop rbp",
         "pop rbx",
         "ret",
+        "5:",
+        // Resume at the address in rdx: restore every argument register as
+        // a passthrough does, and enter that address as the hook's
+        // trampoline enters a detour, with the original in r10 and its
+        // checksum in r11. The address goes through rax, which is neither
+        // an argument nor the caller's to keep.
+        "mov rax, rdx",
+        "movdqu xmm0, [rsp+0x00]",
+        "movdqu xmm1, [rsp+0x10]",
+        "movdqu xmm2, [rsp+0x20]",
+        "movdqu xmm3, [rsp+0x30]",
+        "add rsp, 64",
+        "pop rcx",
+        "pop rdx",
+        "pop r8",
+        "pop r9",
+        "mov r10, rbx",
+        "movabs r11, {magic}",
+        "xor r11, r10",
+        "mov rsp, rbp",
+        "pop rbp",
+        "pop rbx",
+        "jmp rax",
         "9:",
         // r10/r11 checksum mismatch: not reached through a hook.
         "mov rsp, rbp",

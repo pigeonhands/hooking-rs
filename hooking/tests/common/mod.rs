@@ -117,3 +117,50 @@ pub fn for_each_writer(mut f: impl FnMut(&HookWriter)) {
         }
     }
 }
+
+/// Set in a child process that [`assert_child_aborts`] started.
+const CHILD: &str = "HOOKING_TEST_CHILD";
+/// What a child prints when it wasn't aborted.
+const SURVIVED: &str = "the child process survived";
+
+/// Whether this is a child process started by [`assert_child_aborts`]. In
+/// one, core dumps are turned off, as it is expected to abort.
+pub fn in_child() -> bool {
+    let in_child = std::env::var_os(CHILD).is_some();
+    #[cfg(target_os = "linux")]
+    if in_child {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: a valid limit, for this process only.
+        unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+    }
+    in_child
+}
+
+/// Called by a child process at the point it must not reach.
+pub fn child_survived() {
+    println!("{SURVIVED}");
+}
+
+/// Run the test `name` of this test binary alone in a child process, where
+/// [`in_child`] is true, and check that the process printed `message` to
+/// stderr and was then aborted, before reaching [`child_survived`].
+pub fn assert_child_aborts(name: &str, message: &str) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(message), "{stderr}");
+    assert!(!stdout.contains(SURVIVED), "{stdout}");
+    assert!(!output.status.success(), "{:?}", output.status);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(output.status.signal(), Some(libc::SIGABRT), "{stderr}");
+    }
+}
