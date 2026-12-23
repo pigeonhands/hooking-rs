@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 use std::ffi::{CString, c_void};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hooking::{HookBuilder, HookingError, Original};
 use stubbing::module::{Module, ModuleInfo, Pattern};
@@ -48,6 +49,15 @@ extern "C" fn by_pattern(a: u64, b: u64) -> u64 {
     mixed.wrapping_add(0x0123_4567_89AB_CDEF) % 0xFFFF_FFFB
 }
 
+/// Held by each test that reads `by_pattern`'s bytes: one that hooks it
+/// changes them, so a pattern another test read while the hook was being
+/// applied or removed would match nothing by the time it is searched for.
+static BY_PATTERN: Mutex<()> = Mutex::new(());
+
+fn lock_by_pattern() -> MutexGuard<'static, ()> {
+    BY_PATTERN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn call(function: BinaryFn, a: u64, b: u64) -> u64 {
     black_box(function)(a, b)
 }
@@ -85,6 +95,7 @@ extern "C" fn pattern_detour(a: u64, b: u64) -> u64 {
 
 #[test]
 fn a_pattern_finds_the_function_to_hook() {
+    let _unhooked = lock_by_pattern();
     let (module, info) = this_program();
     let pattern = unique_pattern(&info, by_pattern);
     let expected = call(by_pattern, 3, 5);
@@ -301,6 +312,7 @@ fn no_module_is_the_main_program() {
         in_main_program as *const () as usize
     );
 
+    let _unhooked = lock_by_pattern();
     let pattern = unique_pattern(&main, by_pattern);
     let hook = unsafe {
         HookBuilder::pattern(None, &pattern)
