@@ -70,6 +70,53 @@ fn a_vtable_entry_in_read_only_memory_is_swapped() {
     assert_eq!(call_doubled(&object), 14);
 }
 
+/// An object a packed struct holds, or a program places by hand, need not
+/// be at an aligned address.
+#[test]
+fn an_unaligned_objects_vtable_is_read() {
+    let mut storage = [0u64; 3];
+    // SAFETY: the object is 16 bytes, from one byte into 24.
+    let object = unsafe { storage.as_mut_ptr().byte_add(1).cast::<Object>() };
+    // SAFETY: as above.
+    unsafe {
+        object.write_unaligned(Object {
+            vtable: &VTABLE,
+            value: 7,
+        })
+    };
+    // SAFETY: the object starts with its table, of two functions.
+    let hook = unsafe {
+        SlotHook::vtable(
+            NonNull::new(object).unwrap().cast::<c_void>(),
+            1,
+            NonNull::new(tripled as *mut c_void).unwrap(),
+        )
+    }
+    .unwrap();
+    assert_eq!(
+        hook.original_function().as_ptr() as usize,
+        doubled as *const () as usize
+    );
+}
+
+#[test]
+fn an_object_with_no_vtable_is_refused() {
+    let object = [std::ptr::null::<c_void>(); 2];
+    for index in [0, 1] {
+        // SAFETY: the object starts with a null pointer, which is refused
+        // before anything is read through it.
+        let error = unsafe {
+            SlotHook::vtable(
+                NonNull::from(&object).cast::<c_void>(),
+                index,
+                NonNull::new(tripled as *mut c_void).unwrap(),
+            )
+        }
+        .unwrap_err();
+        assert!(matches!(error, HookingError::InvalidTarget(0)), "{error}");
+    }
+}
+
 extern "C" fn one() -> u32 {
     1
 }

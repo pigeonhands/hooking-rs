@@ -110,11 +110,13 @@ impl SlotHook {
 
     /// A hook on entry `index` of `object`'s virtual function table: the
     /// table its first pointer-sized field points to. Every object sharing
-    /// that table (normally every object of its class) is hooked.
+    /// that table (normally every object of its class) is hooked. Fails with
+    /// [`HookingError::InvalidTarget`] if the object's table is null.
     ///
     /// # Safety
-    /// `object` must start with a pointer to a table of at least
-    /// `index + 1` function pointers that outlives the hook, and
+    /// `object` (which may be unaligned) must start with a pointer, null or
+    /// to a table of at least `index + 1` function pointers that outlives
+    /// the hook, and
     /// `destination` must have entry `index`'s signature and calling
     /// convention (including the object pointer it is passed).
     pub unsafe fn vtable(
@@ -122,9 +124,13 @@ impl SlotHook {
         index: usize,
         destination: NonNull<c_void>,
     ) -> Result<Self> {
-        let table = unsafe { object.cast::<*mut *const c_void>().read() };
-        let slot = NonNull::new(unsafe { table.add(index) })
-            .ok_or(HookingError::InvalidTarget(table as usize))?;
+        // SAFETY: the object starts with a pointer; nothing says it is
+        // aligned.
+        let table = unsafe { object.cast::<*mut *const c_void>().read_unaligned() };
+        let table = NonNull::new(table).ok_or(HookingError::InvalidTarget(0))?;
+        // SAFETY: the table has more than `index` entries.
+        let slot = unsafe { table.add(index) };
+        // SAFETY: the caller's contract, for the table's entry.
         unsafe { Self::create(slot, destination) }
     }
 
