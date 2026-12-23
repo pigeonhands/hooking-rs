@@ -268,6 +268,34 @@ mod stacked {
 
     crate::hookable_functions!(target = 7);
     crate::hookable_functions!(second = 8);
+    crate::hookable_functions!(made_early = 9);
+
+    /// Two hooks made before either is applied were both made for the
+    /// unhooked code: the second doesn't know of the first, and is refused.
+    #[test]
+    fn a_hook_made_before_another_was_applied_is_refused() {
+        let writer = hooking::HookWriter::from_static();
+        let unhooked = call(made_early::function, 3, 10);
+        let mut first = hook(&writer, &made_early::HOOKABLE);
+        let mut second = hook(&writer, &made_early::HOOKABLE);
+        unsafe { first.apply_hook().unwrap() };
+
+        let refused = unsafe { second.apply_hook() };
+        assert!(
+            matches!(refused, Err(HookingError::PatchChanged { address })
+                if address == made_early::function as *const () as usize),
+            "{refused:?}"
+        );
+        assert!(!second.is_applied());
+        assert_eq!(call(made_early::function, 3, 10), unhooked + 1);
+
+        // The first is still its own to remove, and then the second applies.
+        unsafe { first.remove_hook().unwrap() };
+        assert_eq!(call(made_early::function, 3, 10), unhooked);
+        unsafe { second.apply_hook().unwrap() };
+        unsafe { second.remove_hook().unwrap() };
+        assert_eq!(call(made_early::function, 3, 10), unhooked);
+    }
 
     /// A second hook applied over the first changes the bytes the first
     /// wrote. Removing the first then fails, and both hooks keep working.

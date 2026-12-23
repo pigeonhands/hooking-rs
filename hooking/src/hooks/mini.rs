@@ -164,11 +164,18 @@ impl<'a> MiniHook<'a> {
     /// Patch the target so calls to it run the destination. Does nothing if
     /// the hook is already applied.
     ///
+    /// Fails with [`HookingError::PatchChanged`](crate::error::HookingError::PatchChanged),
+    /// writing nothing, if the target no longer holds the code this hook was
+    /// made for, which is what its original runs and what removing it puts
+    /// back. To hook a function twice, apply the first hook before making
+    /// the second. A hook made over another can't be applied again without
+    /// it: make a new one.
+    ///
     /// # Safety
     /// The target must still be the function the hook was created for, and
     /// nothing else may patch the same bytes while this hook is applied.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
-        Ok(unsafe { self.patch.apply() }?)
+        Ok(unsafe { self.patch.apply_checked() }?)
     }
 
     /// Restore the target's original bytes. Does nothing if the hook isn't
