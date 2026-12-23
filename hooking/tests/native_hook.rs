@@ -219,6 +219,42 @@ fn a_resumable_detour_lets_the_original_run() {
     assert_eq!(call_sum8(), as_called);
 }
 
+/// What a detour resumes `sum8` at: a function of its signature.
+extern "C" fn last_two(_: i64, _: i64, _: i64, _: i64, _: i64, _: i64, g: i64, h: i64) -> i64 {
+    black_box(g) * 100 + h
+}
+
+/// A resumable detour hands the call to a function of the hooked function's
+/// signature, with the caller's arguments or with others.
+#[test]
+fn a_resumable_detour_resumes_at_a_function() {
+    let _serial = serial();
+    let as_called = call_sum8();
+    let rewrite = Arc::new(AtomicU64::new(0));
+    let in_detour = Arc::clone(&rewrite);
+    let elsewhere = last_two as Sum8 as usize;
+    let mut hook = unsafe {
+        HookBuilder::at(NonNull::new(sum8 as *mut c_void).unwrap()).detour_native_resumable(
+            sum8_signature(),
+            move |call: &NativeCall| match in_detour.load(Ordering::SeqCst) {
+                0 => NativeOutcome::ResumeAt(elsewhere),
+                _ => {
+                    let mut args: Vec<Value> = (0..8).map(|i| call.args().value(i)).collect();
+                    args[7] = Value::I64(55);
+                    NativeOutcome::ResumeAtWith(elsewhere, args)
+                }
+            },
+        )
+    }
+    .unwrap();
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call_sum8(), 708);
+    rewrite.store(1, Ordering::SeqCst);
+    assert_eq!(call_sum8(), 755);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call_sum8(), as_called);
+}
+
 #[test]
 fn a_struct_by_value_and_the_arguments_after_it() {
     let _serial = serial();

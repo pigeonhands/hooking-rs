@@ -22,8 +22,9 @@
 //! detour. It gathers the arguments, calls the hook's callback with them as
 //! any caller of that function would, and tells the callback through
 //! [`with_entered`] which call it is serving; the callback answers by
-//! [resuming](EnteredCall::resume) it or by writing a return value, which
-//! the dispatcher then hands back in the convention's return registers.
+//! [resuming](EnteredCall::resume) it, at the original or at another
+//! address, or by writing a return value, which the dispatcher then hands
+//! back in the convention's return registers.
 
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -245,6 +246,15 @@ fn whole_on_stack(pieces: &[Piece]) -> Option<u32> {
     start
 }
 
+/// The code a resumed call goes on to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::hooks) enum Destination {
+    /// The hooked function's original code.
+    Original,
+    /// The code at this address, which is handed the original.
+    Address(usize),
+}
+
 /// One call a [`dispatcher`] is handing to its hook's callback: where the
 /// trampoline keeps the caller's state, and what the callback decided.
 pub(in crate::hooks) struct EnteredCall {
@@ -253,7 +263,8 @@ pub(in crate::hooks) struct EnteredCall {
     sse_regs: *mut [u8; 16],
     /// The first stack argument, in the caller's frame.
     stack_arguments: *mut u8,
-    resumed: Cell<bool>,
+    /// Where the callback resumed the call, if it did.
+    resumed: Cell<Option<Destination>>,
 }
 
 thread_local! {
@@ -330,18 +341,19 @@ impl EnteredCall {
         }
     }
 
-    /// Let the original run with the arguments as the caller passed them.
-    pub(in crate::hooks) fn resume(&self) {
-        self.resumed.set(true);
+    /// Let `destination` run with the arguments as the caller passed them.
+    pub(in crate::hooks) fn resume(&self, destination: Destination) {
+        self.resumed.set(Some(destination));
     }
 
-    /// Let the original run with `values` as its arguments: each is written
-    /// where the caller put that argument, for the original to find.
+    /// Let `destination` run with `values` as its arguments: each is
+    /// written where the caller put that argument, for the code resumed to
+    /// find.
     ///
     /// # Safety
     /// `values` must be one value per argument of the hook's signature, of
     /// that argument's type.
-    pub(in crate::hooks) unsafe fn resume_with(&self, values: &[Value]) {
+    pub(in crate::hooks) unsafe fn resume_with(&self, values: &[Value], destination: Destination) {
         for (argument, value) in self.plan().arguments.iter().zip(values) {
             let bytes = value.as_ptr().cast::<u8>();
             // SAFETY: the value has its argument's type, so it holds every
@@ -372,7 +384,7 @@ impl EnteredCall {
                 }
             }
         }
-        self.resumed.set(true);
+        self.resumed.set(Some(destination));
     }
 }
 
@@ -397,7 +409,7 @@ pub(in crate::hooks) fn dispatcher(
             int_regs: regs.int_regs(),
             sse_regs: regs.sse_regs(),
             stack_arguments,
-            resumed: Cell::new(false),
+            resumed: Cell::new(None),
         };
 
         let mut copies = vec![0u64; plan.copy_words];
@@ -421,8 +433,14 @@ pub(in crate::hooks) fn dispatcher(
         let called = unsafe { callback.call_raw(&pointers, return_storage) };
         ENTERED.set(outer);
 
-        if called.is_err() || entered.resumed.get() {
-            return DispatchResult::Passthrough;
+        match entered.resumed.get() {
+            Some(Destination::Original) => return DispatchResult::Passthrough,
+            Some(Destination::Address(address)) => return DispatchResult::ResumeAt(address),
+            // The callback wasn't called, for all that it has one pointer
+            // per argument: the call goes on as it was made.
+            None if called.is_err() => return DispatchResult::Passthrough,
+            // The callback wrote a return value.
+            None => {}
         }
         match &plan.returned {
             Returned::Nothing => DispatchResult::OverrideInt(0),

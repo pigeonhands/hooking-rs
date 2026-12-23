@@ -789,8 +789,10 @@ and a managed runtime walking the stack for an exception stops at it, so the pro
 | `Resume` | The original runs with the arguments the call was made with |
 | `ResumeWith(values)` | The original runs with these arguments, one `Value` per argument |
 | `Return(value)` | The call returns this value, and the original doesn't run |
+| `ResumeAt(address)` | The code at the address runs in place of the original, with the call's arguments |
+| `ResumeAtWith(address, values)` | The code at the address runs with these arguments |
 
-For the two resuming outcomes the hook leaves before the original starts. It writes the
+For the resuming outcomes the hook leaves before the original (or the code named) starts. It writes the
 arguments back where the caller passed them (the argument registers, the caller's stack slots,
 and for a struct passed by reference the copy the caller made), restores every register and
 the stack pointer to what they were on entry, and jumps to the original. The original finds
@@ -860,6 +862,53 @@ non-variadic signature of the System V or Windows x64 convention: scalars in reg
 the stack, structs passed in registers, on the stack or by reference, and structs returned in
 registers or through a hidden pointer. It isn't for x86's conventions; there `Resume` and
 `ResumeWith` call the original from inside the hook and return its result.
+
+`ResumeAt` is for a detour that needs the original's result where the original may throw.
+The code at the address is entered exactly as the hooked function was, and as a raw detour
+is: with the hook's original in r10, which `original_function_ptr()` reads. A function there
+that takes the hooked function's arguments calls the original, and returns what it makes of
+the result, with only itself between the original and the caller:
+
+```rust
+use std::ffi::c_void;
+use std::hint::black_box;
+use std::ptr::NonNull;
+
+use hooking::native::{Signature, Type};
+use hooking::{HookBuilder, NativeCall, NativeOutcome};
+
+type Last = extern "C-unwind" fn(i64, i64, i64, i64, i64, i64, i64) -> i64;
+
+#[inline(never)]
+extern "C-unwind" fn last(_: i64, _: i64, _: i64, _: i64, _: i64, _: i64, on_stack: i64) -> i64 {
+    black_box(on_stack)
+}
+
+/// Resumed at in place of `last`: calls the original, and doubles its result.
+extern "C-unwind" fn last_doubled(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, on_stack: i64) -> i64 {
+    let original = hooking::original_function_ptr().expect("entered from a hook");
+    let original: Last = unsafe { std::mem::transmute(original.as_ptr()) };
+    original(a, b, c, d, e, f, on_stack) * 2
+}
+
+fn main() -> hooking::Result<()> {
+    let call = black_box(last as Last);
+    let signature = Signature::builder().args(vec![Type::I64; 7]).ret(Type::I64).build()?;
+    let target = NonNull::new(last as *mut c_void).unwrap();
+    let mut hook = unsafe {
+        HookBuilder::at(target).detour_native_resumable(signature, |_: &NativeCall| {
+            NativeOutcome::ResumeAt(last_doubled as Last as usize)
+        })?
+    };
+    unsafe { hook.apply_hook()? };
+    assert_eq!(call(1, 2, 3, 4, 5, 6, 7), 14);
+    unsafe { hook.remove_hook()? };
+    Ok(())
+}
+```
+
+Where a hook isn't frameless, the code at the address is called from inside the hook as a
+function of the hook's signature, and isn't handed the original.
 
 Such a hook reaches its detour through the trampoline of the save-registers hooks, which uses
 r10 and r11 as a `Hook`'s does. A detour that panics, or whose outcome doesn't fit the

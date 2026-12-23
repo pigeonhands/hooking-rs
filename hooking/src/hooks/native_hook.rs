@@ -66,7 +66,7 @@ use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::mini::MiniHook;
 #[cfg(target_arch = "x86_64")]
-use crate::hooks::native_resume::{EnteredCall, ResumePlan, dispatcher, with_entered};
+use crate::hooks::native_resume::{Destination, ResumePlan, dispatcher, with_entered};
 #[cfg(target_arch = "x86_64")]
 use crate::hooks::save_registers::{Detour, DetourInCell};
 
@@ -130,12 +130,14 @@ impl<'a> NativeCall<'a> {
 
 /// What a detour made by [`HookBuilder::detour_native_resumable`] decides.
 ///
-/// [`Resume`](Self::Resume) and [`ResumeWith`](Self::ResumeWith) let the
-/// original run once the hook is off the stack, where the hook
-/// [can](NativeHook::is_frameless): the original returns to the hooked
+/// The resuming outcomes let the original (or, for
+/// [`ResumeAt`](Self::ResumeAt), code of the detour's choosing) run once
+/// the hook is off the stack, where the hook
+/// [can](NativeHook::is_frameless): that code returns to the hooked
 /// function's caller itself, so the detour doesn't see what it returns. A
-/// detour that needs the result calls the original
-/// ([`NativeCall::call_original`]) and returns a value.
+/// detour that needs the result either calls the original
+/// ([`NativeCall::call_original`]) and returns a value, with the hook's
+/// frames under the original, or resumes at a function that calls it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NativeOutcome {
     /// Let the original run with the arguments the call was made with.
@@ -149,6 +151,25 @@ pub enum NativeOutcome {
     /// Return this value, of the signature's return type ([`Value::Void`]
     /// for none), without running the original.
     Return(Value),
+    /// Let the code at this address run in place of the original, with the
+    /// arguments the call was made with: for a detour that needs the
+    /// original's result but mustn't call it from inside the hook. The code
+    /// must take the hooked function's arguments in its convention and
+    /// return as it would.
+    ///
+    /// Where the hook [is frameless](NativeHook::is_frameless) the code is
+    /// entered as the hooked function was, and as a raw detour is: with
+    /// the hook's original in r10 and its checksum in r11, so a function
+    /// there starts with
+    /// [`original_function_ptr`](crate::original_function_ptr), calls the
+    /// original, and returns what it makes of the result
+    /// ([`DispatchResult::ResumeAt`](crate::DispatchResult::ResumeAt)).
+    /// Elsewhere it is called from inside the hook as a function of the
+    /// hook's signature, with no original handed to it.
+    ResumeAt(usize),
+    /// As [`ResumeAt`](Self::ResumeAt), with these arguments, written where
+    /// the caller passed its own as for [`ResumeWith`](Self::ResumeWith).
+    ResumeAtWith(usize, Vec<Value>),
 }
 
 /// What a resumable detour's outcome comes to, once checked against the
@@ -156,10 +177,12 @@ pub enum NativeOutcome {
 enum Settled {
     /// The return value was written to the callback's return storage.
     Returned,
-    /// The original is to run with the caller's arguments.
-    Resume,
-    /// The original is to run with these, which fit the signature.
-    ResumeWith(Vec<Value>),
+    /// The original, or the code at `address`, is to run: with
+    /// `arguments`, which fit the signature, or with the caller's.
+    Resume {
+        address: Option<usize>,
+        arguments: Option<Vec<Value>>,
+    },
 }
 
 impl NativeOutcome {
@@ -171,24 +194,45 @@ impl NativeOutcome {
     /// `ret` must be valid for a write of the signature's return type.
     unsafe fn settle(self, call: &NativeCall<'_>, ret: *mut c_void) -> Settled {
         let signature = call.original.signature();
+        // The values, if there is one of each argument's type.
+        let fits = |values: Vec<Value>| {
+            let fit = values.len() == signature.args().len()
+                && values
+                    .iter()
+                    .zip(signature.args())
+                    .all(|(value, ty)| value.ty() == *ty);
+            fit.then_some(values)
+        };
         match self {
             NativeOutcome::Return(value) if value.ty() == *signature.ret() => {
                 // SAFETY: `ret` holds the return type, which the value has.
                 unsafe { value.write_to(ret) };
                 Settled::Returned
             }
-            NativeOutcome::ResumeWith(values)
-                if values.len() == signature.args().len()
-                    && values
-                        .iter()
-                        .zip(signature.args())
-                        .all(|(value, ty)| value.ty() == *ty) =>
-            {
-                Settled::ResumeWith(values)
-            }
-            NativeOutcome::Resume | NativeOutcome::Return(_) | NativeOutcome::ResumeWith(_) => {
-                Settled::Resume
-            }
+            NativeOutcome::Resume | NativeOutcome::Return(_) => Settled::Resume {
+                address: None,
+                arguments: None,
+            },
+            NativeOutcome::ResumeAt(address) => Settled::Resume {
+                address: Some(address),
+                arguments: None,
+            },
+            NativeOutcome::ResumeWith(values) => Settled::Resume {
+                address: None,
+                arguments: fits(values),
+            },
+            NativeOutcome::ResumeAtWith(address, values) => match fits(values) {
+                arguments @ Some(_) => Settled::Resume {
+                    address: Some(address),
+                    arguments,
+                },
+                // The code there would get arguments the detour didn't
+                // mean it to: the original runs instead.
+                None => Settled::Resume {
+                    address: None,
+                    arguments: None,
+                },
+            },
         }
     }
 }
@@ -336,12 +380,15 @@ impl<'a> NativeHook<'a> {
                     let Some(entered) = entered else {
                         return Some(settled);
                     };
-                    match settled {
-                        Settled::Returned => {}
-                        Settled::Resume => EnteredCall::resume(entered),
+                    let Settled::Resume { address, arguments } = settled else {
+                        return None;
+                    };
+                    let destination = address.map_or(Destination::Original, Destination::Address);
+                    match arguments {
+                        None => entered.resume(destination),
                         // SAFETY: the values were checked against the
                         // signature the plan was made for.
-                        Settled::ResumeWith(values) => unsafe { entered.resume_with(&values) },
+                        Some(values) => unsafe { entered.resume_with(&values, destination) },
                     }
                     None
                 }),
@@ -350,20 +397,32 @@ impl<'a> NativeHook<'a> {
             #[cfg(not(target_arch = "x86_64"))]
             let settled = Some(settle());
 
-            // Not entered from a call that can be resumed: the original
-            // runs here, and its result is the callback's.
-            match settled {
-                None | Some(Settled::Returned) => {}
-                // SAFETY: `ret` is the callback's return storage.
-                Some(Settled::Resume) => unsafe { call.call_original_into(ret) },
-                Some(Settled::ResumeWith(values)) => {
-                    let pointers: Vec<*const c_void> = values.iter().map(Value::as_ptr).collect();
-                    // SAFETY: the values fit the signature, which is the
-                    // original's, and `ret` holds its return type.
-                    unsafe { original.call_raw(&pointers, ret) }
-                        .expect("one value per argument was checked");
+            // Not entered from a call that can be resumed: the original, or
+            // the code named, runs here, and its result is the callback's.
+            let Some(Settled::Resume { address, arguments }) = settled else {
+                return;
+            };
+            let elsewhere = address.and_then(|address| {
+                // SAFETY: the detour's word that the code there takes the
+                // hooked function's arguments, as its outcome requires.
+                unsafe { Function::builder_at(address as *const c_void) }
+                    .signature(original.signature().clone())
+                    .build()
+                    .ok()
+            });
+            let resumed = elsewhere.as_ref().unwrap_or(original);
+            let own: Vec<*const c_void>;
+            let pointers = match &arguments {
+                Some(values) => {
+                    own = values.iter().map(Value::as_ptr).collect();
+                    &own[..]
                 }
-            }
+                None => args.ptrs(),
+            };
+            // SAFETY: the pointers are to this call's arguments, or to
+            // values that fit the signature, which is the function's, and
+            // `ret` holds its return type.
+            unsafe { resumed.call_raw(pointers, ret) }.expect("there is one pointer per argument");
         };
         // SAFETY: `handler` writes the return type to `ret` whenever the
         // callback's return value is used: when it settles on a value, and
@@ -601,8 +660,11 @@ impl<'w> HookBuilder<'_, 'w> {
     /// through `signature`, and returns a [`NativeOutcome`]: let the
     /// original run with the call's arguments
     /// ([`Resume`](NativeOutcome::Resume)) or with others
-    /// ([`ResumeWith`](NativeOutcome::ResumeWith)), or return a value in its
-    /// place ([`Return`](NativeOutcome::Return)).
+    /// ([`ResumeWith`](NativeOutcome::ResumeWith)), return a value in its
+    /// place ([`Return`](NativeOutcome::Return)), or let code of the
+    /// detour's choosing run in its place
+    /// ([`ResumeAt`](NativeOutcome::ResumeAt),
+    /// [`ResumeAtWith`](NativeOutcome::ResumeAtWith)).
     ///
     /// Where [`NativeHook::is_frameless_for`] accepts the signature, the
     /// original that is let run runs *after* the hook: the hook restores
@@ -615,7 +677,9 @@ impl<'w> HookBuilder<'_, 'w> {
     /// returned, as [`NativeCall::call_original`] does.
     ///
     /// The detour can still call the original itself and return a value
-    /// built from the result; that call has the hook's frames under it.
+    /// built from the result; that call has the hook's frames under it. To
+    /// use the result with no such frames, resume at a function that calls
+    /// the original ([`ResumeAt`](NativeOutcome::ResumeAt)).
     ///
     /// A detour that panics, returns a value of another type than the
     /// function's, or resumes with arguments that don't fit the signature,

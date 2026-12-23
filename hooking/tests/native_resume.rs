@@ -1162,6 +1162,213 @@ fn the_callback_called_directly_runs_the_original_itself() {
     assert_eq!(call_negate(10), expected);
 }
 
+type Total = extern "C-unwind" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64;
+
+/// Eight integers, so the last two are on the stack under either
+/// convention. Panics when the last is 13.
+#[inline(never)]
+extern "C-unwind" fn total(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64 {
+    if black_box(h) == 13 {
+        panic!("thrown by the original");
+    }
+    black_box(a) + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8
+}
+
+/// What a detour resumes `total` at: it calls the original it is handed,
+/// with the arguments it was entered with, and returns the result negated.
+extern "C-unwind" fn total_negated(
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+    e: i64,
+    f: i64,
+    g: i64,
+    h: i64,
+) -> i64 {
+    let original = hooking::original_function_ptr().expect("entered from a hook");
+    // SAFETY: the hook is on `total`, whose original this is.
+    let original: Total = unsafe { std::mem::transmute(original.as_ptr()) };
+    -original(a, b, c, d, e, f, g, h)
+}
+
+fn total_signature() -> Signature {
+    signature(CallConv::default(), vec![Type::I64; 8], Type::I64)
+}
+
+const RESUME_AT: u64 = 3;
+const REWRITE_AT: u64 = 4;
+const MISFIT_AT: u64 = 5;
+
+/// A resumable hook on `total` whose detour does what `mode` says.
+fn total_hooked(mode: &Mode) -> NativeHook<'static> {
+    let in_detour = mode.clone();
+    let elsewhere = total_negated as Total as usize;
+    hooked(
+        pointer(total as Total),
+        total_signature(),
+        move |call| match in_detour.get() {
+            RESUME_AT => NativeOutcome::ResumeAt(elsewhere),
+            REWRITE_AT => {
+                let mut args = arguments(call);
+                args[0] = Value::I64(call.args().get::<i64>(0) + 100);
+                args[7] = Value::I64(call.args().get::<i64>(7) + 5);
+                NativeOutcome::ResumeAtWith(elsewhere, args)
+            }
+            MISFIT_AT => NativeOutcome::ResumeAtWith(elsewhere, vec![Value::I64(1)]),
+            _ => NativeOutcome::Resume,
+        },
+    )
+}
+
+/// A detour that needs the original's result resumes the call at a function
+/// that calls the original: the function gets the arguments, rewritten or
+/// not, where the caller passed them, the stack ones included, and the
+/// hook's original as a raw detour gets it.
+#[test]
+fn a_detour_resumes_at_a_function_that_calls_the_original() {
+    let _serial = serial();
+    let call = |a, h| black_box(total as Total)(a, 2, 3, 4, 5, 6, 7, h);
+    let (as_called, rewritten) = (call(1, 1), call(101, 6));
+    let mode = Mode::default();
+    let mut hook = total_hooked(&mode);
+    assert_eq!(call(1, 1), as_called);
+
+    mode.set(RESUME_AT);
+    assert_eq!(call(1, 1), -as_called);
+    mode.set(REWRITE_AT);
+    assert_eq!(call(1, 1), -rewritten);
+    // Arguments that don't fit are given to nobody: the original runs.
+    mode.set(MISFIT_AT);
+    assert_eq!(call(1, 1), as_called);
+
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call(1, 1), as_called);
+}
+
+/// A panic in an original called by the function a detour resumed at
+/// unwinds through that function to the hooked function's caller: nothing
+/// of the hook's is on the stack between them.
+#[test]
+fn a_panic_in_an_original_called_where_the_detour_resumed_unwinds() {
+    let _serial = serial();
+    let call = |h| black_box(total as Total)(1, 2, 3, 4, 5, 6, 7, h);
+    let as_called = call(8);
+    let mode = Mode::default();
+    let mut hook = total_hooked(&mode);
+
+    mode.set(RESUME_AT);
+    let caught = catch_unwind(|| call(13)).unwrap_err();
+    assert_eq!(panic_message(caught), "thrown by the original");
+    // The stack argument is rewritten to the one the original panics on.
+    mode.set(REWRITE_AT);
+    let caught = catch_unwind(|| call(8)).unwrap_err();
+    assert_eq!(panic_message(caught), "thrown by the original");
+
+    mode.set(RESUME_AT);
+    assert_eq!(call(8), -as_called);
+    unsafe { hook.remove_hook().unwrap() };
+}
+
+type Stretch = extern "win64" fn(Triple, i64, i64, i64, f64) -> Triple;
+
+/// A struct passed by reference and one returned through a hidden pointer,
+/// with an argument on the stack, in the Windows convention.
+#[inline(never)]
+extern "win64" fn stretch(triple: Triple, a: i64, b: i64, c: i64, by: f64) -> Triple {
+    Triple {
+        a: black_box(triple.a) * a,
+        b: triple.b * b,
+        c: triple.c * c + by as i64,
+    }
+}
+
+extern "win64" fn stretch_and_swap(triple: Triple, a: i64, b: i64, c: i64, by: f64) -> Triple {
+    let original = hooking::original_function_ptr().expect("entered from a hook");
+    // SAFETY: the hook is on `stretch`, whose original this is.
+    let original: Stretch = unsafe { std::mem::transmute(original.as_ptr()) };
+    let stretched = original(triple, a, b, c, by);
+    Triple {
+        a: stretched.c,
+        b: stretched.b,
+        c: stretched.a,
+    }
+}
+
+/// The function resumed at is handed structs as the hooked function is:
+/// the caller's copy of one passed by reference, rewritten in place, and
+/// the caller's storage for the one it returns.
+#[test]
+fn a_function_resumed_at_takes_and_returns_structs() {
+    let _serial = serial();
+    let triple = Triple { a: 2, b: 3, c: 4 };
+    let call = |triple, by| black_box(stretch as Stretch)(triple, 5, 6, 7, by);
+    let as_called = call(triple, 9.0);
+    let rewritten = call(Triple { a: 20, b: 3, c: 4 }, -1.0);
+    let mode = Mode::default();
+    let in_detour = mode.clone();
+    let elsewhere = stretch_and_swap as Stretch as usize;
+    let mut hook = hooked(
+        pointer(stretch as Stretch),
+        signature(
+            CallConv::Win64,
+            [
+                Triple::native_type(),
+                Type::I64,
+                Type::I64,
+                Type::I64,
+                Type::F64,
+            ],
+            Triple::native_type(),
+        ),
+        move |call| match in_detour.get() {
+            RESUME_AT => NativeOutcome::ResumeAt(elsewhere),
+            _ => {
+                let mut args = arguments(call);
+                args[0] = value_of(Triple { a: 20, b: 3, c: 4 });
+                args[4] = Value::F64(-1.0);
+                NativeOutcome::ResumeAtWith(elsewhere, args)
+            }
+        },
+    );
+    let swapped = |triple: Triple| Triple {
+        a: triple.c,
+        b: triple.b,
+        c: triple.a,
+    };
+    mode.set(RESUME_AT);
+    assert_eq!(call(triple, 9.0), swapped(as_called));
+    mode.set(REWRITE_AT);
+    assert_eq!(call(triple, 9.0), swapped(rewritten));
+    // The caller's own struct is untouched: its copy was rewritten.
+    assert_eq!(triple, Triple { a: 2, b: 3, c: 4 });
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call(triple, 9.0), as_called);
+}
+
+/// Threads resume at a function that calls the original at once.
+#[test]
+fn threads_resume_at_a_function_at_once() {
+    let _serial = serial();
+    let call = |a, h| black_box(total as Total)(a, 2, 3, 4, 5, 6, 7, h);
+    let expected: Vec<i64> = (0..8)
+        .map(|thread| -call(thread + 100, thread + 20 + 5))
+        .collect();
+    let mode = Mode::default();
+    let mut hook = total_hooked(&mode);
+    mode.set(REWRITE_AT);
+    std::thread::scope(|scope| {
+        for (thread, expected) in expected.iter().enumerate() {
+            scope.spawn(move || {
+                for _ in 0..2000 {
+                    assert_eq!(call(thread as i64, thread as i64 + 20), *expected);
+                }
+            });
+        }
+    });
+    unsafe { hook.remove_hook().unwrap() };
+}
+
 /// Which signatures a hook resumes with no frame: those of the two x86-64
 /// conventions, on either host.
 #[test]

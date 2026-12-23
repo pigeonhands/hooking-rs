@@ -73,7 +73,8 @@
 //!   returns a `NativeOutcome`: on x86-64 its `Resume` and `ResumeWith` let
 //!   the original run after the hook, with the arguments written back where
 //!   the caller put them and nothing of the hook on the stack
-//!   (`NativeHook::is_frameless_for` says for which signatures).
+//!   (`NativeHook::is_frameless_for` says for which signatures), and its
+//!   `ResumeAt` does the same for a function that calls the original.
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
 //!   dispatch that returns a [`DispatchResult`] (pass through, override the
