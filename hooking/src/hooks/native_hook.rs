@@ -492,7 +492,7 @@ impl<'a> NativeHook<'a> {
         let destination = NonNull::new(callback.as_ptr().cast_mut().cast::<c_void>())
             .expect("a callback has an address");
         // SAFETY: the caller's contract.
-        unsafe { builder.detour_mini(destination) }
+        Ok(unsafe { builder.detour_mini(destination) }?.with_frame())
     }
 
     /// Whether a hook made by
@@ -554,11 +554,7 @@ impl<'a> NativeHook<'a> {
     /// The other native detours call the original themselves, so their
     /// hooks never are.
     pub fn is_frameless(&self) -> bool {
-        #[cfg(target_arch = "x86_64")]
-        let frameless = self.frameless.is_some();
-        #[cfg(not(target_arch = "x86_64"))]
-        let frameless = false;
-        frameless
+        self.hook.adds_no_frame()
     }
 
     /// The hook's detour, as native code calls it.

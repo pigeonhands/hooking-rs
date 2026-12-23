@@ -261,6 +261,18 @@ impl<'a> Hook<'a> {
         Ok(unsafe { self.code.placed.release() }?)
     }
 
+    /// The code between the target and the detour, as every kind of hook
+    /// gives it.
+    pub(in crate::hooks) fn placed_before_detour(&self) -> Option<NonNull<c_void>> {
+        Some(self.trampoline())
+    }
+
+    /// Whether the hook's code is off the stack when the original runs: it
+    /// jumps to the detour, or (saving registers) to the original.
+    pub(in crate::hooks) fn adds_no_frame(&self) -> bool {
+        true
+    }
+
     /// The hook's patch, for a batch to apply or remove with others.
     pub(in crate::hooks) fn batch_change(&mut self) -> super::BatchChange<'_> {
         super::BatchChange::patch(&mut self.patch)

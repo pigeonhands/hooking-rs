@@ -102,7 +102,7 @@
 //!   runtime allocated.
 //!
 //! Every hook kind implements [`HookKind`] (apply, remove, the original
-//! function); the kinds made from a target and a destination also implement
+//! function, the bytes and code it writes); the kinds made from a target and a destination also implement
 //! [`CreateHook`].
 //!
 //! # Example — a typed detour

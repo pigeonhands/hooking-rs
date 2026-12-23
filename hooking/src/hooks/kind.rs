@@ -1,6 +1,7 @@
 //! The traits over every kind of hook: [`HookKind`] for what a hook does,
 //! [`CreateHook`] for the kinds made from a target and a destination.
 
+use std::borrow::Cow;
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
@@ -39,6 +40,46 @@ pub trait HookKind {
     /// How many bytes of code at [`target`](Self::target) applying the hook
     /// overwrites: 0 for a hook that patches no code.
     fn patch_len(&self) -> usize;
+
+    /// What applying the hook writes at [`target`](Self::target): a jump
+    /// over the start of the function, or for a [`SlotHook`] the pointer it
+    /// puts in the slot, in memory order. Empty for a kind that doesn't say.
+    fn patch_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Borrowed(&[])
+    }
+
+    /// What removing the hook writes back at [`target`](Self::target), as
+    /// long as [`patch_bytes`](Self::patch_bytes): the function's own bytes,
+    /// or for a [`SlotHook`] the pointer the slot held. Empty for a kind
+    /// that doesn't say.
+    fn original_bytes(&self) -> Cow<'_, [u8]> {
+        Cow::Borrowed(&[])
+    }
+
+    /// The code the hook placed between the target and the detour: a
+    /// [`Hook`]'s [`trampoline`](Hook::trampoline), or a [`MiniHook`]'s
+    /// [`thunk`](MiniHook::thunk). `None` when the target reaches the detour
+    /// with nothing in between, and for a kind that doesn't say.
+    fn trampoline(&self) -> Option<NonNull<c_void>> {
+        None
+    }
+
+    /// Whether the original can run with nothing of the hook on the stack,
+    /// so that an exception it throws unwinds straight to the caller.
+    ///
+    /// It is about the hook's own code. A [`Hook`], a [`MiniHook`] and a
+    /// [`SlotHook`] only jump to their detour, and a
+    /// [`SavedRegisterHook`](super::SavedRegisterHook) jumps to the original
+    /// of a call its detour passes through, so they are frameless. A native
+    /// hook is one only where it can
+    /// [resume calls](crate::HookBuilder#method.detour_native_resumable):
+    /// its other detours return to the hook, which returns to the caller. A
+    /// detour that calls the original itself is on the stack under any kind.
+    ///
+    /// `false` for a kind that doesn't say.
+    fn is_frameless(&self) -> bool {
+        false
+    }
 
     /// Whether the hook is currently applied.
     fn is_applied(&self) -> bool;
@@ -141,6 +182,22 @@ macro_rules! hook_kind_by_inherent_methods {
                 self$(.$field)?.patch_len()
             }
 
+            fn patch_bytes(&self) -> ::std::borrow::Cow<'_, [u8]> {
+                self$(.$field)?.patch_bytes().into()
+            }
+
+            fn original_bytes(&self) -> ::std::borrow::Cow<'_, [u8]> {
+                self$(.$field)?.original_bytes().into()
+            }
+
+            fn trampoline(&self) -> ::core::option::Option<::core::ptr::NonNull<::core::ffi::c_void>> {
+                self$(.$field)?.placed_before_detour()
+            }
+
+            fn is_frameless(&self) -> bool {
+                self$(.$field)?.adds_no_frame()
+            }
+
             fn is_applied(&self) -> bool {
                 self$(.$field)?.is_applied()
             }
@@ -164,11 +221,63 @@ pub(in crate::hooks) use hook_kind_by_inherent_methods;
 
 hook_kind_by_inherent_methods!(Hook<'_>);
 hook_kind_by_inherent_methods!(MiniHook<'_>);
-hook_kind_by_inherent_methods!(
-    /// A pointer-slot hook's [`target`](HookKind::target) is the slot, and
-    /// it overwrites no code, so its [`patch_len`](HookKind::patch_len) is 0.
-    SlotHook
-);
+
+/// A pointer-slot hook's [`target`](HookKind::target) is the slot. It
+/// overwrites no code, so its [`patch_len`](HookKind::patch_len) is 0, but its
+/// [`patch_bytes`](HookKind::patch_bytes) are the pointer it writes to the
+/// slot.
+impl HookKind for SlotHook {
+    fn target(&self) -> NonNull<c_void> {
+        self.target()
+    }
+
+    fn original_function(&self) -> NonNull<c_void> {
+        self.original_function()
+    }
+
+    fn patch_len(&self) -> usize {
+        self.patch_len()
+    }
+
+    fn patch_bytes(&self) -> Cow<'_, [u8]> {
+        pointer_bytes(self.destination())
+    }
+
+    fn original_bytes(&self) -> Cow<'_, [u8]> {
+        pointer_bytes(self.original_function())
+    }
+
+    fn trampoline(&self) -> Option<NonNull<c_void>> {
+        None
+    }
+
+    fn is_frameless(&self) -> bool {
+        true
+    }
+
+    fn is_applied(&self) -> bool {
+        self.is_applied()
+    }
+
+    unsafe fn apply_hook(&mut self) -> Result<()> {
+        // SAFETY: the caller's contract is this method's.
+        unsafe { self.apply_hook() }
+    }
+
+    unsafe fn remove_hook(&mut self) -> Result<()> {
+        // SAFETY: the caller's contract is this method's.
+        unsafe { self.remove_hook() }
+    }
+
+    fn batch_change(&mut self) -> BatchChange<'_> {
+        self.batch_change()
+    }
+}
+
+/// `pointer` as the bytes a slot holding it has.
+fn pointer_bytes(pointer: NonNull<c_void>) -> Cow<'static, [u8]> {
+    Cow::Owned((pointer.as_ptr() as usize).to_ne_bytes().to_vec())
+}
 
 // The default arena and patcher are static, so the hooks they create can be
 // returned as hooks of any lifetime.

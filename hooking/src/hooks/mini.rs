@@ -51,6 +51,10 @@ pub struct MiniHook<'a> {
     thunk: Option<Part>,
     original: Part,
     patch: Patch<'a>,
+    /// Whether the hook's code is off the stack when the original runs. Not
+    /// where the destination is a native hook's callback, which returns to
+    /// the caller itself.
+    frameless: bool,
 }
 
 impl MiniHook<'static> {
@@ -99,6 +103,7 @@ impl<'a> MiniHook<'a> {
                 data.patch_bytes,
                 data.original_bytes,
             ),
+            frameless: true,
         }
     }
 
@@ -201,6 +206,27 @@ impl<'a> MiniHook<'a> {
         Ok(unsafe { self.placed.release() }?)
     }
 
+    /// The code between the target and the detour, as every kind of hook
+    /// gives it.
+    pub(in crate::hooks) fn placed_before_detour(&self) -> Option<NonNull<c_void>> {
+        self.thunk()
+    }
+
+    /// Whether the hook's code is off the stack when the original runs.
+    pub(in crate::hooks) fn adds_no_frame(&self) -> bool {
+        self.frameless
+    }
+
+    /// This hook, whose destination stays on the stack while the original
+    /// runs.
+    #[cfg(feature = "native")]
+    pub(in crate::hooks) fn with_frame(self) -> Self {
+        Self {
+            frameless: false,
+            ..self
+        }
+    }
+
     /// The hook's patch, for a batch to apply or remove with others.
     pub(in crate::hooks) fn batch_change(&mut self) -> super::BatchChange<'_> {
         super::BatchChange::patch(&mut self.patch)
@@ -264,6 +290,7 @@ impl<'a> HookWriter<'a> {
             thunk,
             original,
             patch,
+            frameless: true,
         })
     }
 }

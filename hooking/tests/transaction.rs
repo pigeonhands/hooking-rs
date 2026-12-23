@@ -93,6 +93,14 @@ impl HookKind for Unappliable {
 }
 
 #[test]
+fn a_kind_that_does_not_describe_itself_says_nothing() {
+    assert!(Unappliable.patch_bytes().is_empty());
+    assert!(Unappliable.original_bytes().is_empty());
+    assert_eq!(Unappliable.trampoline(), None);
+    assert!(!Unappliable.is_frameless());
+}
+
+#[test]
 fn a_failed_apply_removes_the_hooks_it_applied() {
     let expected = call(rolled_back::HOOKABLE.function, 2, 5);
     let writer = HookWriter::from_static();

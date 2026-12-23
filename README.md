@@ -996,7 +996,10 @@ fn main() -> hooking::Result<()> {
 ## Any kind of hook
 
 Every hook implements `HookKind`: `apply_hook`, `remove_hook`, `is_applied`, `target`,
-`patch_len`, `original_function` and `original_as`. It is dyn-compatible, so mixed hooks can be
+`original_function` and `original_as`, and what the hook writes: `patch_bytes` and
+`original_bytes` (for a `SlotHook`, the two pointers), `patch_len`, `trampoline` (the code placed
+between the target and the detour, if any) and `is_frameless` (whether the original can run with
+nothing of the hook on the stack). It is dyn-compatible, so mixed hooks can be
 kept as `Box<dyn HookKind>` or passed as `&mut dyn HookKind`, and `Guard::guard` works on all
 of them. The kinds made from just a target and a destination also implement `CreateHook`
 (`create`, `create_by_name`), for code generic over which it creates.

@@ -149,6 +149,11 @@ impl SlotHook {
         0
     }
 
+    /// The function applying the hook points the slot at.
+    pub fn destination(&self) -> NonNull<c_void> {
+        self.destination
+    }
+
     /// The function the slot held when the hook was made: what calls
     /// through it reach when the hook isn't applied.
     pub fn original_function(&self) -> NonNull<c_void> {
