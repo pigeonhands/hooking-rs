@@ -1,3 +1,7 @@
+//! `HookWriter::write_hook_table`: write a hook's code (its trampoline and
+//! the relocated original) without making a hook of it, and call the
+//! trampoline directly. The target is never patched.
+
 use core::ptr::NonNull;
 use std::sync::OnceLock;
 

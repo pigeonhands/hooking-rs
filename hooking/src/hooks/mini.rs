@@ -133,7 +133,7 @@ impl<'a> MiniHook<'a> {
     /// target jumps straight to the destination.
     ///
     /// For a native hook that resumes calls with no frame
-    /// ([`NativeHook::is_frameless`](crate::NativeHook::is_frameless)) it is
+    /// ([`is_frameless`](super::HookKind::is_frameless)) it is
     /// the code that hands the call to the register-saving trampoline.
     pub fn thunk(&self) -> Option<NonNull<c_void>> {
         self.thunk
@@ -173,7 +173,9 @@ impl<'a> MiniHook<'a> {
     ///
     /// # Safety
     /// The target must still be the function the hook was created for, and
-    /// nothing else may patch the same bytes while this hook is applied.
+    /// nothing else may patch the same bytes while this hook is applied, but
+    /// for a hook applied over this one and removed before it (see
+    /// [several hooks on one function](crate#several-hooks-on-one-function)).
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
         Ok(unsafe { self.patch.apply_checked() }?)
     }

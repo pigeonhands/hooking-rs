@@ -29,7 +29,7 @@ hooking = "0.9"
 | Feature | Adds |
 | ------| ------|
 | `macros` | The `#[hook]` and `#[mini_hook]` attribute macros, which create their hook when the program starts |
-| `native` | Native hooks (`NativeHook`, `HookBuilder::detour_native`, `detour_native_resumable`, `detour_native_typed`): a detour for any signature the [native](https://crates.io/crates/native) crate describes |
+| `native` | Native hooks (`NativeHook`, `HookBuilder::detour_native`, `detour_native_resumable`, `detour_native_typed`): a detour for any signature the [native](https://crates.io/crates/native) crate describes. Also conversions between its types and values and those of a save-registers hook (`Signature::from_native`, `ArgClass::of`, `ArgValue::to_native`, ...) |
 | `reflect` | `facet::Facet` on the public value types (`DispatchResult`, `ArgValue`, `RegisterConvention`, ...), listed by `hooking::reflect::roots()` |
 
 No feature is on by default.
@@ -72,6 +72,8 @@ or the `HookBuilder` method `detour_<kind>`, makes the same hook without applyin
   entry, or any slot) instead of patching code.
 - **A context word per hook**: `HookBuilder::context(word)` stores a word in the hook that a
   detour shared between hooks reads back with `hook_context`, in place of a global table.
+- **Several hooks on one function**: each is made over the one before and calls on to it. Applying or
+  removing them out of order is refused, not written.
 - **Scoped hooks**: `hook.guard()` applies any hook and returns a `HookGuard` that removes it
   when dropped.
 - **Batches**: `apply_all` / `remove_all` apply or remove several hooks with the process's
@@ -964,8 +966,9 @@ signature, resumes the call as it was made.
 
 A `SlotHook` swaps a function pointer instead of patching code: a module's import
 (`SlotHook::import`, its GOT or IAT entry), a vtable entry (`SlotHook::vtable`), or any slot
-(`SlotHook::create`). The swap is one atomic store, and removing it refuses to overwrite a slot
-something else has changed since.
+(`SlotHook::create`). The swap is one atomic store, and applying or removing it refuses to overwrite
+a slot something else has changed since (`HookingError::SlotChanged`). `hook.slot()` is the slot, and
+`hook.original_function()` and `hook.destination()` are the two pointers it is swapped between.
 
 ```rust
 use std::ffi::c_void;
@@ -1017,6 +1020,31 @@ fn main() -> hooking::Result<()> {
     Ok(())
 }
 ```
+
+### When to use one
+
+A code hook (every kind but `SlotHook`) changes the function; a `SlotHook` changes one pointer to it.
+
+| | Code hook | `SlotHook` |
+| ------| ------| ------|
+| Catches | Every call of the function | Calls made through that slot |
+| Misses | Calls the compiler inlined | Direct calls, calls through other slots, and calls through a copy of the pointer taken before the hook was applied (as by `dlsym` or `GetProcAddress`) |
+| Needs | A function at least as long as the jump, whose first instructions can be relocated | A slot that callers read each time they call |
+| Threads running the function | One inside the overwritten bytes is a danger (see [Thread safety](#thread-safety)) | No danger: no code changes |
+| The original | A relocated copy of the function's start, then the rest of it | The function itself |
+
+So use a `SlotHook` to hook one module's calls of an import and leave everybody else's alone, to
+hook a method of one class, to hook a callback that some code keeps in a variable, or where the
+function's code can't be patched. Use a code hook when every call matters.
+
+- A vtable is shared by all the objects of its class. A derived class has a table of its own, and a
+  virtual call the compiler resolved doesn't read one.
+- An import must be bound before it is hooked. On Linux, a module loaded with lazy binding has the
+  dynamic linker's stub in the slot until its first call of the function, and calling that stub as
+  the original writes the function's address over the hook. The slot isn't bound yet when
+  `hook.original_function()` isn't the address `HookTarget::symbol` finds.
+- A copy of the pointer that is taken while the hook is applied keeps reaching the detour after the
+  hook is removed.
 
 ## Any kind of hook
 
@@ -1086,7 +1114,94 @@ fn main() -> hooking::Result<()> {
 while they are stopped. It refuses, and applies nothing, when a thread can't be stopped
 (`ThreadsNotStopped`), stays inside the bytes to overwrite (`ThreadInPatchedCode`), or could
 return into them (`CallInPatchedCode`). `apply_batch` writes the same hooks without stopping
-threads, which is the fallback for those cases.
+threads, which is the fallback for those cases. Give either one hook per function: see the next
+section.
+
+## Several hooks on one function
+
+A hook is made for the code its target holds at that moment: its original runs that code, and
+removing the hook puts that code back. So the hooks on one function are a stack:
+
+1. Make and apply the first hook, and only then make and apply the second. The free functions
+   (`detour_raw`, `detour_typed`, ...) do both at once.
+2. The hook applied last runs first. Its original is the function with the earlier hooks on it.
+3. Remove them in the reverse of the order they were applied.
+
+```rust
+use std::ffi::c_void;
+use std::hint::black_box;
+use std::ptr::NonNull;
+
+use hooking::{Hook, HookingError, Original};
+
+type PriceFn = extern "C" fn(u64) -> u64;
+
+static BEFORE_TAX: Original<PriceFn> = Original::new();
+static BEFORE_DISCOUNT: Original<PriceFn> = Original::new();
+
+#[inline(never)]
+extern "C" fn price(item: u64) -> u64 {
+    black_box(item) * 10
+}
+
+extern "C" fn taxed(item: u64) -> u64 {
+    let price = unsafe { BEFORE_TAX.get() };
+    price(item) + 5
+}
+
+extern "C" fn halved(item: u64) -> u64 {
+    let price = unsafe { BEFORE_DISCOUNT.get() };
+    price(item) / 2
+}
+
+fn main() -> hooking::Result<()> {
+    let price_of = black_box(price as PriceFn);
+    let target = NonNull::new(price as *mut c_void).unwrap();
+    let taxed = NonNull::new(taxed as *mut c_void).unwrap();
+    let halved = NonNull::new(halved as *mut c_void).unwrap();
+
+    let mut made_early = unsafe { Hook::create(target, halved)? };
+    let mut tax = unsafe { hooking::detour_raw(target, taxed, Some(&BEFORE_TAX))? };
+    assert_eq!(price_of(3), 35);
+
+    // `made_early` was made for the function without the tax hook.
+    let refused = unsafe { made_early.apply_hook() };
+    assert!(matches!(refused, Err(HookingError::PatchChanged { .. })));
+
+    // Made now, its original is the taxed price.
+    let mut discount = unsafe { hooking::detour_raw(target, halved, Some(&BEFORE_DISCOUNT))? };
+    assert_eq!(price_of(3), 17);
+
+    // `discount` is over it.
+    let refused = unsafe { tax.remove_hook() };
+    assert!(matches!(refused, Err(HookingError::PatchChanged { .. })));
+    assert_eq!(price_of(3), 17);
+
+    unsafe { discount.remove_hook()? };
+    unsafe { tax.remove_hook()? };
+    assert_eq!(price_of(3), 30);
+    Ok(())
+}
+```
+
+| Out of order | What happens | What to do |
+| ------| ------| ------|
+| `apply_hook` on a hook made before another was applied | `PatchChanged`; nothing is written | Make a new hook, over the other |
+| `apply_hook` on a removed hook that was made over another, with that one removed too | `PatchChanged`; nothing is written | Apply the other again first, or make a new hook |
+| `remove_hook` on a hook with another over it | `PatchChanged`; both stay applied and working | Remove the one above first |
+| Dropping a `HookGuard` whose hook has another over it | The error is lost and the hook stays applied | Drop guards in reverse, or call `HookGuard::remove`, which gives the hook back with the error |
+| Two hooks on one function in one `apply_all` or `apply_batch` | **No error**: the later takes the earlier's place, which can't be removed any more | Apply them one after the other |
+| Two hooks of one stack in one `remove_all` or `remove_batch` | `PatchChanged`, in either order; both stay applied | Remove them one after the other |
+
+Making a hook over another fails with `HookingError::Stubbing`, of a `RelocateFunctionTooShort`, when
+its jump doesn't fit over the one there. A jump is nearly always 5 bytes, and those fit over each
+other. A `MiniHook` whose destination is within about 127 bytes of the target has a jump of 2 bytes,
+which a longer one doesn't fit over. On x86_64, a hook whose code found no free memory within 2GB
+of the target has a jump of 14 bytes, which fits over no other hook.
+
+`SlotHook`s on one slot stack the same way, with `HookingError::SlotChanged` as the error. A `SlotHook`
+and a code hook on one function change different memory, so they are applied and removed in any
+order; the call goes through the slot hook first.
 
 ## What dropping a hook does
 
@@ -1104,9 +1219,9 @@ stay allocated, as a call may be running them. All hook types are `#[must_use]`.
 for other hooks to use and frees its closures. Nothing can tell it whether a thread is still
 inside the hook's code, so that is its caller's promise.
 
-`remove_hook` refuses (`HookingError::PatchChanged`) when the target's patched bytes are no
-longer the ones it wrote, as when a second hook was applied over the first: remove hooks on
-one function in the reverse of the order they were applied.
+`apply_hook` and `remove_hook` refuse (`HookingError::PatchChanged`) when the target's bytes aren't
+the ones the hook was made for, or the ones it wrote: see
+[Several hooks on one function](#several-hooks-on-one-function).
 
 ## Thread safety
 
@@ -1132,13 +1247,13 @@ What holds while other threads run, and what doesn't:
 - **Detours run on whichever threads call the function**, possibly at once and possibly
   re-entered. Closure detours are `Fn + Send + Sync` for that reason.
 - **Hook values** are `Send` and `Sync`. Applying and removing take `&mut self`, so one hook is
-  never changed from two threads at once, but nothing stops two *different* hooks being made on
-  one function, which is the caller's to order.
+  never changed from two threads at once. Two *different* hooks on one function are the caller's to
+  order: out of order, one is refused.
 
 ## How it works
 
-Applying a hook writes a jump over the start of the target: a 5 byte `jmp rel32`, or a 14
-byte `jmp [rip+0]` on x86_64 when the hook's code couldn't be placed within 2GB of the target.
+Applying a hook writes a jump over the start of the target: a 5 byte `jmp rel32` (2 bytes for a
+`MiniHook` whose destination is within about 127 bytes), or a 14 byte `jmp [rip+0]` on x86_64 when the hook's code couldn't be placed within 2GB of the target.
 The instructions it overwrites are relocated into the hook's code, so the original still runs
 from there. A `Hook` places this in an arena, in this order:
 
@@ -1236,8 +1351,9 @@ fn main() -> hooking::Result<()> {
 
 - Linux and Windows on x86_64 and x86 only. Typed, signature-aware and save-registers hooks
   are x86_64 only; on x86, use raw, mini, slot and native hooks.
-- Nothing checks that the target is as long as the jump written over it (5 bytes, or 14): on
-  a shorter function the jump runs into whatever follows. A `SlotHook` on a pointer to such a
+- The target must be at least as long as the jump written over it (5 bytes, or 14). A function that
+  ends sooner, with something other than padding after it, is refused when the hook is made
+  (`HookingError::Stubbing`, of a `RelocateFunctionTooShort`). A `SlotHook` on a pointer to such a
   function patches no code.
 - `pattern` hooks the first match only.
 - Hook code has no unwind information, so exceptions and backtraces don't pass through a
@@ -1264,6 +1380,7 @@ has runnable examples (`cargo run -p hooking --example <name>`, with `--features
 | `guard` | all | `Guard::guard`: a hook removed when its `HookGuard` is dropped, and `unguard` to keep it applied |
 | `builder` | x86_64 | `HookBuilder` targets and detours, and an `original` slot |
 | `pattern_target` | all | `HookTarget::pattern` and `module_offset`, wildcards, and `offset` / `follow_call` from a call site to the function called |
+| `stacked_hooks` | all | Two hooks on one function: the order to apply and remove them in, the `PatchChanged` errors out of order, and a `SlotHook` beside them |
 | `batch` | all | `apply_all` / `remove_all` on mixed hook kinds, with `apply_batch` as the fallback |
 | `slot_hook` | all | `SlotHook` on a vtable entry, on any function pointer, and (linux) on an import |
 | `mini_hook` | all | `MiniHook::create`, calling the original through `original_function()` |

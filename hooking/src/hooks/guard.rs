@@ -35,8 +35,9 @@ pub trait Guard: Sized {
     ///
     /// # Safety
     /// As for applying and removing the hook: the target must still be the
-    /// function it was created for, nothing else may patch the same bytes
-    /// while it is applied, and nothing may change them before it is removed.
+    /// function it was created for, and nothing else may patch the same bytes
+    /// while it is applied. A hook applied over this one must be removed
+    /// before the guard is dropped, or the guard can't remove its own.
     unsafe fn guard(self) -> Result<HookGuard<Self>>;
 }
 

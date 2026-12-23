@@ -205,7 +205,9 @@ impl<'a> Hook<'a> {
     ///
     /// # Safety
     /// The target must still be the function the hook was created for, and
-    /// nothing else may patch the same bytes while this hook is applied.
+    /// nothing else may patch the same bytes while this hook is applied, but
+    /// for a hook applied over this one and removed before it (see
+    /// [several hooks on one function](crate#several-hooks-on-one-function)).
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
         Ok(unsafe { self.patch.apply_checked() }?)
     }

@@ -105,8 +105,98 @@
 //!   runtime allocated.
 //!
 //! Every hook kind implements [`HookKind`] (apply, remove, the original
-//! function, the bytes and code it writes); the kinds made from a target and a destination also implement
-//! [`CreateHook`].
+//! function, the bytes and code it writes); the kinds made from a target and
+//! a destination also implement [`CreateHook`].
+//!
+//! # Several hooks on one function
+//!
+//! A hook is made for the code its target holds at that moment: its original
+//! runs that code, and removing it puts that code back. So hooks on one
+//! function are a stack.
+//!
+//! - **Make and apply one, then make and apply the next.** The free
+//!   functions ([`detour_raw`], [`detour_typed`], ...) do both. The hook
+//!   applied last runs first, and its original is the function with the
+//!   earlier hooks on it.
+//! - **Remove them in the reverse order.**
+//!
+//! Out of order, nothing is written and the call fails with
+//! [`HookingError::PatchChanged`]: `apply_hook` on a hook made before another
+//! was applied (or made over one since removed), and `remove_hook` on a hook
+//! with another over it. A refused hook to apply is of no use until the
+//! target is as it was; make a new one. A refused removal succeeds once the
+//! hook above is gone.
+//!
+//! ```
+//! # #[cfg(target_arch = "x86_64")] {
+//! use std::ffi::c_void;
+//! use std::ptr::NonNull;
+//!
+//! use hooking::{Call, HookingError};
+//!
+//! #[inline(never)]
+//! extern "C" fn price(item: u64) -> u64 {
+//!     std::hint::black_box(item) * 10
+//! }
+//! let price_of = std::hint::black_box(price as extern "C" fn(u64) -> u64);
+//! let target = NonNull::new(price as *mut c_void).unwrap();
+//!
+//! let taxed = |call: &Call, _item: u64| Some(call.call_original_forwarded::<u64>() + 5);
+//! let mut tax = unsafe { hooking::detour_typed(target, taxed)? };
+//! // Made with the tax hook applied: its original is the taxed price.
+//! let halved = |call: &Call, _item: u64| Some(call.call_original_forwarded::<u64>() / 2);
+//! let mut discount = unsafe { hooking::detour_typed(target, halved)? };
+//! assert_eq!(price_of(3), 17); // (30 + 5) / 2
+//!
+//! // `discount` is over it.
+//! let refused = unsafe { tax.remove_hook() };
+//! assert!(matches!(refused, Err(HookingError::PatchChanged { .. })));
+//!
+//! unsafe { discount.remove_hook()? };
+//! unsafe { tax.remove_hook()? };
+//! assert_eq!(price_of(3), 30);
+//! # }
+//! # Ok::<(), hooking::HookingError>(())
+//! ```
+//!
+//! Two more things to know:
+//!
+//! - [`apply_all`] and [`apply_batch`] take one hook per function. Two on
+//!   the same one both fit the unhooked code, so neither is refused, and the
+//!   later replaces the earlier. [`remove_all`] and [`remove_batch`] refuse
+//!   two hooks of one stack, in either order.
+//! - Making a hook over another fails with
+//!   [`HookingError::Stubbing`] (`RelocateFunctionTooShort`) when the new
+//!   jump doesn't fit over the one there. A jump is 5 bytes, but 2 for a
+//!   [`MiniHook`] whose destination is within about 127 bytes of the target,
+//!   which no 5-byte jump fits over, and 14 on x86-64 where no memory near
+//!   the target was free, which fits over no other jump.
+//!
+//! [`SlotHook`]s on one slot stack in the same way, with
+//! [`HookingError::SlotChanged`]. A slot hook and a code hook on one function
+//! change different memory, so they go on and off in any order.
+//!
+//! # Code hook or slot hook
+//!
+//! A code hook (every kind but [`SlotHook`]) changes the function, so it
+//! catches every call, however the caller got the address. A [`SlotHook`]
+//! changes one pointer to it, so it catches the calls made through that
+//! pointer. Use a slot hook when:
+//!
+//! - **only some callers are to be hooked**: one module's calls of an import
+//!   ([`SlotHook::import`]), or one class's method ([`SlotHook::vtable`]);
+//! - **the function's code can't be patched**: it is shorter than the jump,
+//!   its first instructions can't be relocated, something checks its bytes,
+//!   or threads never leave its first instructions;
+//! - **the function only exists as a pointer**, such as a registered
+//!   callback ([`SlotHook::create`]).
+//!
+//! Use a code hook when every call matters. A slot hook misses direct calls
+//! (from inside the function's own module, or a virtual call the compiler
+//! resolved), calls through other slots (another module's import, a derived
+//! class's own table), and calls through a copy of the pointer taken before
+//! the hook was applied, as by `dlsym` or `GetProcAddress`. A copy taken
+//! while it is applied keeps reaching the detour after it is removed.
 //!
 //! # Example — a typed detour
 //!
@@ -245,7 +335,8 @@
 //! ```
 //!
 //! The `examples/` directory covers the rest: the attribute macros, calling the
-//! original, argument rewriting, mini hooks, pointer-slot hooks, batches,
+//! original, argument rewriting, mini hooks, pointer-slot hooks, stacked
+//! hooks, batches,
 //! pattern and offset targets, and custom arenas.
 //!
 //! # What dropping a hook does
@@ -291,7 +382,10 @@
 //!   return them; `reflect::roots()` lists them. Also enables `stubbing`'s
 //!   `reflect` feature, for the types re-exported from it.
 //! - `native` — native hooks (`NativeHook`, `HookBuilder::detour_native`,
-//!   `detour_native_typed`), built on the [`native`] crate, which is re-exported as
+//!   `detour_native_resumable`, `detour_native_typed`), and conversions
+//!   between a save-registers hook's types and native's
+//!   (`Signature::from_native`, `ArgClass::of`, `ArgValue::to_native`, ...),
+//!   built on the [`native`] crate, which is re-exported as
 //!   `hooking::native`.
 //!
 //! # Limitations

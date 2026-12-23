@@ -87,13 +87,25 @@ pub trait HookKind {
     /// Patch the target so calls to it run the hook. Does nothing if the
     /// hook is already applied.
     ///
+    /// The hooks of this crate fail, writing nothing, if the target doesn't
+    /// hold what the hook was made for: with
+    /// [`HookingError::PatchChanged`](crate::error::HookingError::PatchChanged),
+    /// or for a [`SlotHook`] with
+    /// [`HookingError::SlotChanged`](crate::error::HookingError::SlotChanged).
+    ///
     /// # Safety
     /// The target must still be the function the hook was created for, and
-    /// nothing else may patch the same bytes while this hook is applied.
+    /// nothing else may patch the same bytes while this hook is applied, but
+    /// for a hook applied over this one and removed before it (see
+    /// [several hooks on one function](crate#several-hooks-on-one-function)).
     unsafe fn apply_hook(&mut self) -> Result<()>;
 
     /// Restore the target's original instructions. Does nothing if the hook
     /// isn't applied.
+    ///
+    /// The hooks of this crate fail with the same errors, and stay applied,
+    /// if the target doesn't hold what the hook wrote: another hook was
+    /// applied over this one, say.
     ///
     /// # Safety
     /// The target's patched bytes must not have been changed by anything

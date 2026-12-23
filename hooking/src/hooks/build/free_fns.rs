@@ -60,8 +60,7 @@ use crate::hooks::typed::TypedDetour;
 ///
 /// # Safety
 /// As for [`Hook::create`], and as for applying the hook
-/// ([`Hook::apply_hook`]): nothing else may patch the same bytes while it is
-/// applied.
+/// ([`Hook::apply_hook`]).
 pub unsafe fn detour_raw(
     target: impl Into<HookTarget>,
     destination: NonNull<c_void>,
@@ -93,8 +92,7 @@ pub unsafe fn detour_raw(
 ///
 /// # Safety
 /// As for [`Hook::create_by_name`], and as for applying the hook
-/// ([`Hook::apply_hook`]): nothing else may patch the same bytes while it is
-/// applied.
+/// ([`Hook::apply_hook`]).
 pub unsafe fn detour_raw_by_name(
     module: Option<&CStr>,
     symbol: &CStr,
@@ -144,8 +142,7 @@ unsafe fn apply_setting_original<H: HookKind>(
 ///
 /// # Safety
 /// As for [`Hook::create_typed`], and as for applying the hook
-/// ([`Hook::apply_hook`]): nothing else may patch the
-/// same bytes while it is applied.
+/// ([`Hook::apply_hook`]).
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn detour_typed<M, D: TypedDetour<M>>(
     target: impl Into<HookTarget>,
@@ -175,8 +172,7 @@ pub unsafe fn detour_typed<M, D: TypedDetour<M>>(
 ///
 /// # Safety
 /// As for [`Hook::create_typed_by_name`], and as for applying the hook
-/// ([`Hook::apply_hook`]): nothing else may patch the
-/// same bytes while it is applied.
+/// ([`Hook::apply_hook`]).
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn detour_typed_by_name<M, D: TypedDetour<M>>(
     module: Option<&CStr>,

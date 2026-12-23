@@ -134,6 +134,11 @@ impl<'hook> BatchChange<'hook> {
 /// [`apply_batch`] applies the same hooks without stopping threads, for
 /// when one of those rules it out.
 ///
+/// Give it one hook per function: two on the same one are both made for
+/// the function without the other, and the later takes the earlier's place
+/// with no error. Apply those one after the other instead (see
+/// [several hooks on one function](crate#several-hooks-on-one-function)).
+///
 /// A hook that gives no [`BatchChange`] of its own is applied before the
 /// threads are stopped, and removed again if the rest fails.
 ///
@@ -158,9 +163,10 @@ pub unsafe fn apply_all(hooks: &mut [&mut dyn HookKind]) -> Result<()> {
 
 /// Remove every applied hook in `hooks`, with the other threads stopped
 /// while the original bytes are written back, so none sees some hooks
-/// removed and others not. Prepared and checked as [`apply_all`] is; a hook
-/// whose code or pointer something else has changed since is left alone,
-/// and the call fails.
+/// removed and others not. Prepared and checked as [`apply_all`] is; when
+/// something else has changed the code or pointer of one since, another
+/// hook in `hooks` applied over it included, the call fails and every hook
+/// stays applied.
 ///
 /// # Safety
 /// As for [`HookKind::remove_hook`], for every hook, and as for the stopped
@@ -176,7 +182,8 @@ pub unsafe fn remove_all(hooks: &mut [&mut dyn HookKind]) -> Result<()> {
 /// a thread may see some applied before others.
 ///
 /// If a hook fails to apply, the hooks this call already applied are
-/// removed again before the error is returned.
+/// removed again before the error is returned. As for [`apply_all`], give it
+/// one hook per function.
 ///
 /// ```no_run
 /// use hooking::{Hook, HookKind};

@@ -1,3 +1,6 @@
+//! `Hook::create_by_name` on libc's `puts`, with the original kept in a
+//! `OnceLock`. Linux only.
+
 use std::ffi::c_void;
 use std::ptr::NonNull;
 

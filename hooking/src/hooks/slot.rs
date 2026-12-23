@@ -18,6 +18,9 @@ use crate::error::{HookingError, Result};
 /// still holds the pointer this hook expects; otherwise it fails with
 /// [`HookingError::SlotChanged`].
 ///
+/// Where a function can be hooked either way, see
+/// [code hook or slot hook](crate#code-hook-or-slot-hook) for which to use.
+///
 /// - [`import`](Self::import): a module's import of a function from another
 ///   (its GOT entry on Linux, its IAT entry on Windows).
 /// - [`vtable`](Self::vtable): an entry of an object's virtual function
@@ -87,6 +90,13 @@ impl SlotHook {
     /// `imported_from`, or from whichever module provides it for `None`).
     /// `importing_module` is matched as [`Module::find`] matches names; `None`
     /// is the main program.
+    ///
+    /// The import must be bound by then. On Linux a module loaded with lazy
+    /// binding has the dynamic linker's stub in the slot until its first
+    /// call of the function; the stub writes the function's address there,
+    /// over the hook, when the original is called. A slot that isn't bound
+    /// yet shows as an [`original_function`](Self::original_function) that
+    /// isn't `symbol`'s address.
     ///
     /// # Safety
     /// As for [`create`](Self::create): `destination` must have `symbol`'s
@@ -179,7 +189,8 @@ impl SlotHook {
     ///
     /// # Safety
     /// The slot must still be mapped, and nothing else may write it while
-    /// the hook is applied.
+    /// the hook is applied, but for a slot hook applied over this one and
+    /// removed before it.
     pub unsafe fn apply_hook(&mut self) -> Result<()> {
         if !self.applied {
             unsafe { self.exchange(self.original, self.destination)? };
