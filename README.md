@@ -1039,10 +1039,11 @@ function's code can't be patched. Use a code hook when every call matters.
 
 - A vtable is shared by all the objects of its class. A derived class has a table of its own, and a
   virtual call the compiler resolved doesn't read one.
-- An import must be bound before it is hooked. On Linux, a module loaded with lazy binding has the
-  dynamic linker's stub in the slot until its first call of the function, and calling that stub as
-  the original writes the function's address over the hook. The slot isn't bound yet when
-  `hook.original_function()` isn't the address `HookTarget::symbol` finds.
+- An import can be hooked before its first call. On Linux, a module loaded with lazy binding has the
+  dynamic linker's stub in the slot until then. `SlotHook::import` puts the function's address there
+  first, so the original is the function itself, or fails if nothing loaded has the function.
+  `SlotHook::create` takes the slot as it is: on such a slot, the first call of the original would
+  write the function's address over the hook.
 - A copy of the pointer that is taken while the hook is applied keeps reaching the detour after the
   hook is removed.
 

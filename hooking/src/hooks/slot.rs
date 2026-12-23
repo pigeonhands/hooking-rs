@@ -4,7 +4,7 @@
 use std::ffi::{CStr, c_void};
 use std::ptr::NonNull;
 
-use stubbing::module::{Module, ModuleInfo};
+use stubbing::module::Module;
 
 use crate::error::{HookingError, Result};
 
@@ -91,12 +91,14 @@ impl SlotHook {
     /// `importing_module` is matched as [`Module::find`] matches names; `None`
     /// is the main program.
     ///
-    /// The import must be bound by then. On Linux a module loaded with lazy
-    /// binding has the dynamic linker's stub in the slot until its first
-    /// call of the function; the stub writes the function's address there,
-    /// over the hook, when the original is called. A slot that isn't bound
-    /// yet shows as an [`original_function`](Self::original_function) that
-    /// isn't `symbol`'s address.
+    /// An import that isn't bound yet is bound first. On Linux a module
+    /// loaded with lazy binding has the dynamic linker's stub in the slot
+    /// until its first call of the function; this writes the function's
+    /// address there, as that call would, so that the
+    /// [original](Self::original_function) is the function itself. It fails
+    /// if nothing loaded has the function. A first call that another thread
+    /// is making meanwhile may still write the address after the hook is
+    /// applied, and so over it.
     ///
     /// # Safety
     /// As for [`create`](Self::create): `destination` must have `symbol`'s
@@ -108,13 +110,18 @@ impl SlotHook {
         destination: NonNull<c_void>,
     ) -> Result<Self> {
         let importing = match importing_module {
-            Some(name) => Module::find(super::module_name(name)?)?.info()?,
-            None => ModuleInfo::main_program()?,
+            Some(name) => Module::find(super::module_name(name)?)?,
+            None => Module::current()?,
         };
         let imported_from = imported_from.map(super::module_name).transpose()?;
-        let symbol = super::module_name(symbol)?;
-        // `importing` describes a module that is loaded now.
-        let slot = unsafe { importing.import_slot(imported_from, symbol)? };
+        let symbol_name = super::module_name(symbol)?;
+        // `importing` keeps the module loaded meanwhile.
+        let slot = unsafe { importing.info()?.import_slot(imported_from, symbol_name)? };
+        // SAFETY: the slot was found as this import's.
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        unsafe {
+            super::lazy_import::bind(&importing, slot, symbol)?
+        };
         unsafe { Self::create(slot, destination) }
     }
 

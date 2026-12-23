@@ -38,6 +38,9 @@ stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.182"
 
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc = "0.2.182"
+
 [[example]]
 name = "native_detour"
 required-features = ["native"]

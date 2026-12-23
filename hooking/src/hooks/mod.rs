@@ -21,6 +21,8 @@ mod context;
 mod guard;
 mod hook;
 mod kind;
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+mod lazy_import;
 mod mini;
 #[cfg(feature = "native")]
 mod native_hook;
