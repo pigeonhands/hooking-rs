@@ -43,6 +43,10 @@ name = "native_detour"
 required-features = ["native"]
 
 [[example]]
+name = "native_resume"
+required-features = ["native"]
+
+[[example]]
 name = "macro_original_function_ptr"
 required-features = ["macros"]
 

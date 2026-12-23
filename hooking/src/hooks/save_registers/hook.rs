@@ -116,6 +116,51 @@ struct DetourCell {
     convention: RegisterConvention,
 }
 
+/// A detour in a cell of its own, for a hook that isn't a
+/// [`SavedRegisterHook`] but whose code enters a save-registers trampoline:
+/// the cell's [`word`](Self::word) goes before the hook's original function.
+#[cfg(feature = "native")]
+pub(in crate::hooks) struct DetourInCell {
+    cell: NonNull<DetourCell>,
+    detour: NonNull<Detour>,
+}
+
+// SAFETY: the detour is `Send + Sync`, and the cell is only read.
+#[cfg(feature = "native")]
+unsafe impl Send for DetourInCell {}
+// SAFETY: as above.
+#[cfg(feature = "native")]
+unsafe impl Sync for DetourInCell {}
+
+#[cfg(feature = "native")]
+impl DetourInCell {
+    /// A cell holding `detour`, for a function of `convention`.
+    pub(in crate::hooks) fn new(convention: RegisterConvention, detour: Detour) -> Self {
+        let detour = NonNull::from(Box::leak(Box::new(detour)));
+        let cell = NonNull::from(Box::leak(Box::new(DetourCell {
+            current: AtomicPtr::new(detour.as_ptr()),
+            convention,
+        })));
+        Self { cell, detour }
+    }
+
+    /// The hook's detour cell word.
+    pub(in crate::hooks) fn word(&self) -> usize {
+        self.cell.as_ptr() as usize
+    }
+
+    /// Free the cell and the detour.
+    ///
+    /// # Safety
+    /// No code that reads the cell may be running, or run later.
+    pub(in crate::hooks) unsafe fn free(self) {
+        // SAFETY: `new` leaked the cell, and nothing reads it any more.
+        drop(unsafe { Box::from_raw(self.cell.as_ptr()) });
+        // SAFETY: `new` leaked the detour, which only the cell led to.
+        unsafe { free_detour(self.detour.as_ptr()) };
+    }
+}
+
 /// What every save-registers trampoline calls with the registers it saved:
 /// runs the detour of the hook whose original function is `original`.
 ///

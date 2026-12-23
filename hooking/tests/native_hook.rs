@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use hooking::native::{NativeType, Signature, Struct, StructValue, Type, TypedFunction, Value};
-use hooking::{HookBuilder, HookKind, NativeCall};
+use hooking::{HookBuilder, HookKind, NativeCall, NativeHook, NativeOutcome};
 
 /// The tests patch code pages, so they run one at a time.
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -177,6 +177,46 @@ fn the_original_runs_with_rewritten_arguments() {
     unsafe { hook.apply_hook().unwrap() };
     assert_eq!(call_sum8(), sum8(1, 2, 3, 4, 5, 6, 7, 0));
     unsafe { hook.remove_hook().unwrap() };
+}
+
+/// A resumable detour lets the original run, with the caller's arguments or
+/// with others, or answers the call itself: after the hook where the
+/// signature allows it (see `native_resume.rs`), and from inside it
+/// elsewhere.
+#[test]
+fn a_resumable_detour_lets_the_original_run() {
+    let _serial = serial();
+    let (as_called, rewritten) = (call_sum8(), sum8(1, 2, 3, 4, 5, 6, 7, 0));
+    let outcome = Arc::new(AtomicU64::new(0));
+    let in_detour = Arc::clone(&outcome);
+    let mut hook = unsafe {
+        HookBuilder::at(NonNull::new(sum8 as *mut c_void).unwrap()).detour_native_resumable(
+            sum8_signature(),
+            move |call: &NativeCall| match in_detour.load(Ordering::SeqCst) {
+                0 => NativeOutcome::Resume,
+                1 => {
+                    let mut args: Vec<Value> = (0..8).map(|i| call.args().value(i)).collect();
+                    args[7] = Value::I64(0);
+                    NativeOutcome::ResumeWith(args)
+                }
+                _ => NativeOutcome::Return(Value::I64(-1)),
+            },
+        )
+    }
+    .unwrap();
+    assert_eq!(hook.is_frameless(), cfg!(target_arch = "x86_64"));
+    assert_eq!(
+        hook.is_frameless(),
+        NativeHook::is_frameless_for(&sum8_signature())
+    );
+    unsafe { hook.apply_hook().unwrap() };
+    assert_eq!(call_sum8(), as_called);
+    outcome.store(1, Ordering::SeqCst);
+    assert_eq!(call_sum8(), rewritten);
+    outcome.store(2, Ordering::SeqCst);
+    assert_eq!(call_sum8(), -1);
+    unsafe { hook.remove_hook().unwrap() };
+    assert_eq!(call_sum8(), as_called);
 }
 
 #[test]

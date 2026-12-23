@@ -30,6 +30,25 @@
 //! # Ok::<(), hooking::HookingError>(())
 //! ```
 //!
+//! # Letting the original run after the hook
+//!
+//! The detours above return the call's result, so one that wants the
+//! original to run calls it itself, and the original runs with the hook's
+//! frames (the callback, the detour) on the stack under it. Hook code has no
+//! unwind information, and a managed runtime knows nothing of it: an
+//! exception the original throws there can't reach the caller, and ends the
+//! process.
+//!
+//! [`HookBuilder::detour_native_resumable`] takes a detour that returns a
+//! [`NativeOutcome`] instead. Its [`Resume`](NativeOutcome::Resume) and
+//! [`ResumeWith`](NativeOutcome::ResumeWith) let the original run *after*
+//! the hook, with the caller's arguments or with others: the hook writes the
+//! arguments where the caller put them (registers, stack slots, copies
+//! passed by reference), restores the registers and the stack pointer it was
+//! entered with, and jumps to the original. The original finds the caller's
+//! return address on the stack and returns to the caller itself, whatever it
+//! returns, and what it throws unwinds straight to the caller.
+//!
 //! Enabled by the `native` feature.
 
 use std::ffi::{CStr, c_void};
@@ -46,6 +65,10 @@ use native::{
 use crate::error::Result;
 use crate::hooks::build::builder::HookBuilder;
 use crate::hooks::mini::MiniHook;
+#[cfg(target_arch = "x86_64")]
+use crate::hooks::native_resume::{EnteredCall, ResumePlan, dispatcher, with_entered};
+#[cfg(target_arch = "x86_64")]
+use crate::hooks::save_registers::{Detour, DetourInCell};
 
 /// One call of a function hooked by a native detour: its arguments, and the
 /// original to call.
@@ -105,6 +128,71 @@ impl<'a> NativeCall<'a> {
     }
 }
 
+/// What a detour made by [`HookBuilder::detour_native_resumable`] decides.
+///
+/// [`Resume`](Self::Resume) and [`ResumeWith`](Self::ResumeWith) let the
+/// original run once the hook is off the stack, where the hook
+/// [can](NativeHook::is_frameless): the original returns to the hooked
+/// function's caller itself, so the detour doesn't see what it returns. A
+/// detour that needs the result calls the original
+/// ([`NativeCall::call_original`]) and returns a value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NativeOutcome {
+    /// Let the original run with the arguments the call was made with.
+    Resume,
+    /// Let the original run with these arguments instead: one value per
+    /// argument, each of that argument's type. They are written where the
+    /// caller passed the arguments: in the argument registers, in the
+    /// caller's stack slots, and for a struct the convention passes by
+    /// reference, in the copy the caller made for the call.
+    ResumeWith(Vec<Value>),
+    /// Return this value, of the signature's return type ([`Value::Void`]
+    /// for none), without running the original.
+    Return(Value),
+}
+
+/// What a resumable detour's outcome comes to, once checked against the
+/// signature.
+enum Settled {
+    /// The return value was written to the callback's return storage.
+    Returned,
+    /// The original is to run with the caller's arguments.
+    Resume,
+    /// The original is to run with these, which fit the signature.
+    ResumeWith(Vec<Value>),
+}
+
+impl NativeOutcome {
+    /// Check the outcome of `call` against the signature, writing a return
+    /// value to `ret`. One that doesn't fit lets the original run with the
+    /// caller's arguments.
+    ///
+    /// # Safety
+    /// `ret` must be valid for a write of the signature's return type.
+    unsafe fn settle(self, call: &NativeCall<'_>, ret: *mut c_void) -> Settled {
+        let signature = call.original.signature();
+        match self {
+            NativeOutcome::Return(value) if value.ty() == *signature.ret() => {
+                // SAFETY: `ret` holds the return type, which the value has.
+                unsafe { value.write_to(ret) };
+                Settled::Returned
+            }
+            NativeOutcome::ResumeWith(values)
+                if values.len() == signature.args().len()
+                    && values
+                        .iter()
+                        .zip(signature.args())
+                        .all(|(value, ty)| value.ty() == *ty) =>
+            {
+                Settled::ResumeWith(values)
+            }
+            NativeOutcome::Resume | NativeOutcome::Return(_) | NativeOutcome::ResumeWith(_) => {
+                Settled::Resume
+            }
+        }
+    }
+}
+
 /// What a native detour calls the original through.
 trait OriginalFunction: Send + Sync + 'static {
     fn function(&self) -> &Function;
@@ -128,13 +216,17 @@ where
 
 /// A hook whose detour is a [`native::Callback`]. Made with
 /// [`HookBuilder::detour_native`],
+/// [`detour_native_resumable`](HookBuilder::detour_native_resumable),
 /// [`detour_native_raw`](HookBuilder::detour_native_raw) or
 /// [`detour_native_typed`](HookBuilder::detour_native_typed), or
 /// [`detour_native_typed`].
 ///
 /// The hook is a [`MiniHook`]: the target jumps straight to the detour, with
 /// no trampoline between. It derefs to it for `apply_hook`, `remove_hook`
-/// and the rest.
+/// and the rest. One that resumes calls with no frame
+/// ([`is_frameless`](Self::is_frameless)) reaches its detour through the
+/// trampoline of the save-registers hooks instead, which keeps the caller's
+/// state for the original to be resumed with.
 /// Dropping it changes nothing, as for every hook (see
 /// [`Hook`](crate::Hook#dropping)): an applied hook keeps running its detour.
 /// [`release_quiescent`](Self::release_quiescent) removes the hook and frees
@@ -144,6 +236,10 @@ pub struct NativeHook<'a> {
     hook: MiniHook<'a>,
     /// Freed only by `release_quiescent`: a call may be running it.
     callback: ManuallyDrop<Callback>,
+    /// The detour the hook's code runs when it resumes calls with no frame,
+    /// which calls the callback. Freed only by `release_quiescent`.
+    #[cfg(target_arch = "x86_64")]
+    frameless: Option<DetourInCell>,
 }
 
 impl<'a> NativeHook<'a> {
@@ -188,9 +284,8 @@ impl<'a> NativeHook<'a> {
                 .signature(signature.clone())
                 .build_raw(dispatch)?
         };
-        let destination = NonNull::new(callback.as_ptr().cast_mut().cast::<c_void>())
-            .expect("a callback has an address");
-        let hook = unsafe { builder.detour_mini(destination) }?;
+        // SAFETY: the callback has the target's signature.
+        let hook = unsafe { Self::straight_to(builder, &callback) }?;
         let original = unsafe { Function::builder_at(hook.original_function().as_ptr()) }
             .signature(signature)
             .build()?;
@@ -198,7 +293,212 @@ impl<'a> NativeHook<'a> {
         Ok(Self {
             hook,
             callback: ManuallyDrop::new(callback),
+            #[cfg(target_arch = "x86_64")]
+            frameless: None,
         })
+    }
+
+    /// Place a hook on `builder`'s target whose detour decides, per call,
+    /// whether the original runs after the hook.
+    unsafe fn install_resumable<F>(
+        builder: HookBuilder<'_, 'a>,
+        signature: Signature,
+        detour: F,
+    ) -> Result<Self>
+    where
+        F: Fn(&NativeCall<'_>) -> NativeOutcome + Send + Sync + 'static,
+    {
+        #[cfg(target_arch = "x86_64")]
+        let plan = ResumePlan::new(&signature, native::abi::Flavor::host()).map(Arc::new);
+        #[cfg(target_arch = "x86_64")]
+        let callback_plan = plan.clone();
+
+        // Set once the hook is made, before it can be applied.
+        let shared = Arc::new(OnceLock::<Function>::new());
+        let in_callback = Arc::clone(&shared);
+        let handler = move |args: &CallbackArgs<'_>, ret: *mut c_void| {
+            let original = in_callback
+                .get()
+                .expect("a native hook's original is set before it is applied");
+            let call = NativeCall { args, original };
+            // A panic can't unwind into the caller: the original runs with
+            // the caller's arguments instead.
+            let settle = || {
+                let outcome = catch_unwind(AssertUnwindSafe(|| detour(&call)))
+                    .unwrap_or(NativeOutcome::Resume);
+                // SAFETY: `ret` is the callback's return storage.
+                unsafe { outcome.settle(&call, ret) }
+            };
+            #[cfg(target_arch = "x86_64")]
+            let settled = match &callback_plan {
+                Some(plan) => with_entered(plan, |entered| {
+                    let settled = settle();
+                    let Some(entered) = entered else {
+                        return Some(settled);
+                    };
+                    match settled {
+                        Settled::Returned => {}
+                        Settled::Resume => EnteredCall::resume(entered),
+                        // SAFETY: the values were checked against the
+                        // signature the plan was made for.
+                        Settled::ResumeWith(values) => unsafe { entered.resume_with(&values) },
+                    }
+                    None
+                }),
+                None => Some(settle()),
+            };
+            #[cfg(not(target_arch = "x86_64"))]
+            let settled = Some(settle());
+
+            // Not entered from a call that can be resumed: the original
+            // runs here, and its result is the callback's.
+            match settled {
+                None | Some(Settled::Returned) => {}
+                // SAFETY: `ret` is the callback's return storage.
+                Some(Settled::Resume) => unsafe { call.call_original_into(ret) },
+                Some(Settled::ResumeWith(values)) => {
+                    let pointers: Vec<*const c_void> = values.iter().map(Value::as_ptr).collect();
+                    // SAFETY: the values fit the signature, which is the
+                    // original's, and `ret` holds its return type.
+                    unsafe { original.call_raw(&pointers, ret) }
+                        .expect("one value per argument was checked");
+                }
+            }
+        };
+        // SAFETY: `handler` writes the return type to `ret` whenever the
+        // callback's return value is used: when it settles on a value, and
+        // when it runs the original itself.
+        let callback = unsafe {
+            Callback::builder()
+                .signature(signature.clone())
+                .build_raw(handler)?
+        };
+
+        #[cfg(target_arch = "x86_64")]
+        let (hook, frameless) = match plan {
+            Some(plan) => {
+                // The callback as the dispatcher calls it.
+                // SAFETY: the callback is a function of the hook's
+                // signature, alive for as long as the hook's code is.
+                let through_callback = unsafe { Function::builder_at(callback.as_ptr()) }
+                    .signature(signature.clone())
+                    .build()?;
+                let convention = plan.convention();
+                let frameless = DetourInCell::new(
+                    convention,
+                    Detour::closure(dispatcher(plan, through_callback)),
+                );
+                // SAFETY: the caller's contract: the signature, and so the
+                // convention, is the target's.
+                let placed =
+                    unsafe { builder.detour_mini_save_registers(convention, frameless.word()) };
+                match placed {
+                    Ok(hook) => (hook, Some(frameless)),
+                    Err(error) => {
+                        // SAFETY: no code was placed, so nothing reaches it.
+                        unsafe { frameless.free() };
+                        return Err(error);
+                    }
+                }
+            }
+            // SAFETY: the callback has the target's signature.
+            None => (unsafe { Self::straight_to(builder, &callback) }?, None),
+        };
+        // SAFETY: the callback has the target's signature.
+        #[cfg(not(target_arch = "x86_64"))]
+        let hook = unsafe { Self::straight_to(builder, &callback) }?;
+
+        // SAFETY: the hook's original is the target's code, of `signature`.
+        let original = unsafe { Function::builder_at(hook.original_function().as_ptr()) }
+            .signature(signature)
+            .build()?;
+        let _ = shared.set(original);
+        Ok(Self {
+            hook,
+            callback: ManuallyDrop::new(callback),
+            #[cfg(target_arch = "x86_64")]
+            frameless,
+        })
+    }
+
+    /// A mini hook on `builder`'s target that jumps straight to `callback`.
+    ///
+    /// # Safety
+    /// As for [`HookBuilder::detour_mini`], with `callback` the destination.
+    unsafe fn straight_to(
+        builder: HookBuilder<'_, 'a>,
+        callback: &Callback,
+    ) -> Result<MiniHook<'a>> {
+        let destination = NonNull::new(callback.as_ptr().cast_mut().cast::<c_void>())
+            .expect("a callback has an address");
+        // SAFETY: the caller's contract.
+        unsafe { builder.detour_mini(destination) }
+    }
+
+    /// Whether a hook made by
+    /// [`detour_native_resumable`](HookBuilder::detour_native_resumable) for
+    /// `signature` resumes calls with nothing of the hook on the stack: its
+    /// [`Resume`](NativeOutcome::Resume) and
+    /// [`ResumeWith`](NativeOutcome::ResumeWith) then jump to the original
+    /// with the caller's state restored. Where it is `false` those outcomes
+    /// still work, by calling the original from inside the hook and
+    /// returning its result, which an exception thrown by the original
+    /// doesn't survive.
+    ///
+    /// It is `true` on x86-64, on either host, for a signature that
+    ///
+    /// - is of the System V or the Windows x64 convention, and
+    /// - isn't variadic (which no native hook can be).
+    ///
+    /// That covers every argument and return type `native` has in those
+    /// conventions: integers, pointers and floats in registers or on the
+    /// stack; structs passed in registers, on the stack, or by reference to
+    /// a copy; structs returned in registers or through a hidden pointer.
+    ///
+    /// It is `false` for x86's cdecl, stdcall, fastcall and thiscall, and so
+    /// for every signature on a 32-bit host.
+    ///
+    /// ```
+    /// use hooking::NativeHook;
+    /// use native::{CallConv, Signature, Struct, Type};
+    ///
+    /// let vector = Struct::builder().fields(vec![Type::F32; 3]).build();
+    /// let teleport = |conv| {
+    ///     Signature::builder()
+    ///         .conv(conv)
+    ///         .args([Type::Pointer, vector.clone().into(), Type::F32])
+    ///         .ret(vector.clone())
+    ///         .build()
+    /// };
+    /// let frameless = cfg!(target_arch = "x86_64");
+    /// assert_eq!(NativeHook::is_frameless_for(&teleport(CallConv::SysV64)?), frameless);
+    /// assert_eq!(NativeHook::is_frameless_for(&teleport(CallConv::Win64)?), frameless);
+    /// assert!(!NativeHook::is_frameless_for(&teleport(CallConv::Stdcall)?));
+    /// # Ok::<(), hooking::HookingError>(())
+    /// ```
+    pub fn is_frameless_for(signature: &Signature) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        let frameless = ResumePlan::new(signature, native::abi::Flavor::host()).is_some();
+        #[cfg(not(target_arch = "x86_64"))]
+        let frameless = {
+            let _ = signature;
+            false
+        };
+        frameless
+    }
+
+    /// Whether this hook resumes calls with nothing of the hook on the
+    /// stack: it was made by
+    /// [`detour_native_resumable`](HookBuilder::detour_native_resumable) for
+    /// a signature [`is_frameless_for`](Self::is_frameless_for) accepts.
+    /// The other native detours call the original themselves, so their
+    /// hooks never are.
+    pub fn is_frameless(&self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        let frameless = self.frameless.is_some();
+        #[cfg(not(target_arch = "x86_64"))]
+        let frameless = false;
+        frameless
     }
 
     /// The hook's detour, as native code calls it.
@@ -207,7 +507,8 @@ impl<'a> NativeHook<'a> {
     }
 
     /// The hook as a plain [`MiniHook`] running the same detour, which stays
-    /// allocated, also after the `MiniHook`'s own `release_quiescent`.
+    /// allocated (with the rest of what the hook's code reaches), also after
+    /// the `MiniHook`'s own `release_quiescent`.
     pub fn into_hook(self) -> MiniHook<'a> {
         self.hook
     }
@@ -230,6 +531,11 @@ impl<'a> NativeHook<'a> {
     /// called), nor enter it while this runs.
     pub unsafe fn release_quiescent(mut self) -> Result<()> {
         unsafe { self.hook.remove_hook()? };
+        #[cfg(target_arch = "x86_64")]
+        if let Some(frameless) = self.frameless.take() {
+            // SAFETY: nothing runs the hook's code, the cell's only reader.
+            unsafe { frameless.free() };
+        }
         // SAFETY: nothing runs the callback, and it is dropped once, here.
         unsafe { ManuallyDrop::drop(&mut self.callback) };
         unsafe { self.hook.release_quiescent() }
@@ -254,6 +560,7 @@ impl std::fmt::Debug for NativeHook<'_> {
         f.debug_struct("NativeHook")
             .field("hook", &self.hook)
             .field("callback", &*self.callback)
+            .field("frameless", &self.is_frameless())
             .finish_non_exhaustive()
     }
 }
@@ -288,6 +595,97 @@ impl<'w> HookBuilder<'_, 'w> {
             unsafe { value.write_to(ret) };
         };
         unsafe { self.detour_native_raw(signature, detour) }
+    }
+
+    /// Install a hook whose detour gets each call as a [`NativeCall`] read
+    /// through `signature`, and returns a [`NativeOutcome`]: let the
+    /// original run with the call's arguments
+    /// ([`Resume`](NativeOutcome::Resume)) or with others
+    /// ([`ResumeWith`](NativeOutcome::ResumeWith)), or return a value in its
+    /// place ([`Return`](NativeOutcome::Return)).
+    ///
+    /// Where [`NativeHook::is_frameless_for`] accepts the signature, the
+    /// original that is let run runs *after* the hook: the hook restores
+    /// the registers and the stack pointer it was entered with, the
+    /// arguments rewritten where the caller put them, and jumps to the
+    /// original. Nothing of the hook is on the stack by then, so the
+    /// original returns to the caller itself (any return type, with no
+    /// handling here) and an exception it throws unwinds to the caller.
+    /// Elsewhere the original is called from inside the hook and its result
+    /// returned, as [`NativeCall::call_original`] does.
+    ///
+    /// The detour can still call the original itself and return a value
+    /// built from the result; that call has the hook's frames under it.
+    ///
+    /// A detour that panics, returns a value of another type than the
+    /// function's, or resumes with arguments that don't fit the signature,
+    /// lets the original run with the caller's arguments.
+    ///
+    /// Such a hook's code passes through a trampoline that uses r10 and
+    /// r11, as a [`Hook`](crate::Hook)'s does: unlike the other native
+    /// hooks, it doesn't suit a function that is passed a value in either.
+    /// The caller's `rax` is kept (a variadic System V callee reads `al`).
+    ///
+    /// ```
+    /// # #[cfg(target_arch = "x86_64")] {
+    /// use std::ffi::c_void;
+    /// use std::ptr::NonNull;
+    ///
+    /// use hooking::{HookBuilder, NativeCall, NativeHook, NativeOutcome};
+    /// use native::{Signature, Type, Value};
+    ///
+    /// /// Eight arguments: the last two are passed on the stack.
+    /// #[inline(never)]
+    /// extern "C" fn last(_: i64, _: i64, _: i64, _: i64, _: i64, _: i64, _: i64, h: i64) -> i64 {
+    ///     std::hint::black_box(h)
+    /// }
+    /// type Last = extern "C" fn(i64, i64, i64, i64, i64, i64, i64, i64) -> i64;
+    /// let call = std::hint::black_box(last as Last);
+    ///
+    /// let signature = Signature::builder()
+    ///     .args(vec![Type::I64; 8])
+    ///     .ret(Type::I64)
+    ///     .build()?;
+    /// // Ask first: a signature that can't be resumed this way still works,
+    /// // with the original called from inside the hook.
+    /// assert!(NativeHook::is_frameless_for(&signature));
+    ///
+    /// let target = NonNull::new(last as *mut c_void).unwrap();
+    /// let mut hook = unsafe {
+    ///     HookBuilder::at(target).detour_native_resumable(signature, |call: &NativeCall| {
+    ///         match call.args().get::<i64>(7) {
+    ///             0 => NativeOutcome::Return(Value::I64(-1)), // the original doesn't run
+    ///             h if h < 10 => NativeOutcome::Resume,       // it runs with the call as it is
+    ///             h => {
+    ///                 // It runs with a new last argument, in the caller's stack slot.
+    ///                 let mut args: Vec<Value> = (0..8).map(|i| call.args().value(i)).collect();
+    ///                 args[7] = Value::I64(h * 2);
+    ///                 NativeOutcome::ResumeWith(args)
+    ///             }
+    ///         }
+    ///     })
+    /// }?;
+    /// unsafe { hook.apply_hook()? };
+    /// assert_eq!(call(1, 2, 3, 4, 5, 6, 7, 0), -1);
+    /// assert_eq!(call(1, 2, 3, 4, 5, 6, 7, 8), 8);
+    /// assert_eq!(call(1, 2, 3, 4, 5, 6, 7, 50), 100);
+    /// unsafe { hook.remove_hook()? };
+    /// # }
+    /// # Ok::<(), hooking::HookingError>(())
+    /// ```
+    ///
+    /// # Safety
+    /// As for [`detour_native`](Self::detour_native).
+    pub unsafe fn detour_native_resumable<F>(
+        self,
+        signature: Signature,
+        detour: F,
+    ) -> Result<NativeHook<'w>>
+    where
+        F: Fn(&NativeCall<'_>) -> NativeOutcome + Send + Sync + 'static,
+    {
+        // SAFETY: the caller's contract.
+        unsafe { NativeHook::install_resumable(self, signature, detour) }
     }
 
     /// Install a hook whose detour gets each call as a [`NativeCall`] and

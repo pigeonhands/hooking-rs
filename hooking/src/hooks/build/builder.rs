@@ -495,6 +495,30 @@ impl<'t, 'w> HookBuilder<'t, 'w> {
         Ok(hook)
     }
 
+    /// Install a [`MiniHook`](crate::hooks::MiniHook) whose code enters the
+    /// trampoline that saves `convention`'s registers, which runs the detour
+    /// in the cell `detour_cell` is the word of.
+    #[cfg(all(feature = "native", target_arch = "x86_64"))]
+    pub(in crate::hooks) unsafe fn detour_mini_save_registers(
+        self,
+        convention: RegisterConvention,
+        detour_cell: usize,
+    ) -> Result<crate::hooks::MiniHook<'w>> {
+        // SAFETY: the caller's contract, as for every detour.
+        let target = unsafe { self.resolve_target()? };
+        let words = HookWords {
+            context: self.context,
+            detour_cell,
+        };
+        // SAFETY: the target is the function the caller described.
+        let hook = unsafe {
+            self.writer
+                .install_save_registers_mini(target, words, convention)?
+        };
+        self.record_original(hook.original_function());
+        Ok(hook)
+    }
+
     /// Install a save-registers hook with a raw, signature-agnostic `dispatch`.
     /// The returned [`SavedRegisterHook`] owns no closure, and lets the
     /// dispatch be swapped later with

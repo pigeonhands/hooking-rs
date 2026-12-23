@@ -146,6 +146,22 @@ impl<'a> HookWriter<'a> {
         Ok(Hook::new(data, self.patcher))
     }
 
+    /// As [`install_save_registers`](Self::install_save_registers), with the
+    /// same code held by a [`MiniHook`].
+    #[cfg(all(feature = "native", target_arch = "x86_64"))]
+    pub(in crate::hooks) unsafe fn install_save_registers_mini(
+        &self,
+        target: NonNull<c_void>,
+        words: HookWords,
+        convention: RegisterConvention,
+    ) -> Result<crate::hooks::MiniHook<'a>> {
+        let destination = save_registers_trampoline(convention);
+        // SAFETY: the caller's contract; the trampoline takes any function
+        // of its convention.
+        let data = unsafe { self.write_hook_table_with_words(target, destination, words)? };
+        Ok(crate::hooks::MiniHook::over_hook_code(data, self.patcher))
+    }
+
     /// Like [`Hook::create`], but uses this writer's arena and patcher.
     ///
     /// # Safety

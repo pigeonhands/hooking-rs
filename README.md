@@ -29,7 +29,7 @@ hooking = "0.9"
 | Feature | Adds |
 | ------| ------|
 | `macros` | The `#[hook]` and `#[mini_hook]` attribute macros, which create their hook when the program starts |
-| `native` | Native hooks (`NativeHook`, `HookBuilder::detour_native`, `detour_native_typed`): a detour for any signature the [native](https://crates.io/crates/native) crate describes |
+| `native` | Native hooks (`NativeHook`, `HookBuilder::detour_native`, `detour_native_resumable`, `detour_native_typed`): a detour for any signature the [native](https://crates.io/crates/native) crate describes |
 | `reflect` | `facet::Facet` on the public value types (`DispatchResult`, `ArgValue`, `RegisterConvention`, ...), listed by `hooking::reflect::roots()` |
 
 No feature is on by default.
@@ -64,7 +64,9 @@ or the `HookBuilder` method `detour_<kind>`, makes the same hook without applyin
   the hooked function's `RegisterConvention`, so a Linux process can hook Windows x64 code (as
   under Wine) and the reverse.
 - **Native hooks** (`native` feature, x86_64 and x86): arguments on the stack, structs by
-  value, exact integer widths, and x86's cdecl, stdcall, fastcall and thiscall.
+  value, exact integer widths, and x86's cdecl, stdcall, fastcall and thiscall. On x86_64 a
+  `detour_native_resumable` detour lets the original run after the hook, with rewritten
+  arguments if it likes, and nothing of the hook on the stack.
 - **Pointer-slot hooks**: `SlotHook` swaps a function pointer (a module's import, a vtable
   entry, or any slot) instead of patching code.
 - **A context word per hook**: `HookBuilder::context(word)` stores a word in the hook that a
@@ -372,6 +374,7 @@ called with `HookBuilder::pattern(None, "E8 ?? ?? ?? ?? 48 8B D8").offset(1).fol
 | `detour_save_registers_fn(closure)` | `SavedRegisterHook` | A closure given the saved registers (x86_64) |
 | `detour_save_registers(dispatch)` | `SavedRegisterHook` | A function given the saved registers (x86_64) |
 | `detour_native(signature, closure)` | `NativeHook` | A closure given a `NativeCall` (`native` feature) |
+| `detour_native_resumable(signature, closure)` | `NativeHook` | A closure given a `NativeCall` that returns a `NativeOutcome`: resume the original, with the call's arguments or others, or return a value (`native` feature) |
 | `detour_native_typed(closure)` | `NativeHook` | A closure whose types are the signature (`native` feature) |
 
 ### One detour for many hooks: the context word
@@ -771,6 +774,97 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 A detour that panics, or returns a value of the wrong type, passes the call through. A
 `NativeHook` derefs to the `MiniHook` it is applied with.
 
+### Letting the original run after the hook
+
+The detours above return the call's result, so one that wants the original to run calls it
+(`call_original`, `call_original_with`) and the original runs inside the hook, with the
+hook's frames on the stack under it. That is the shape to use when the detour needs the
+result. It is the wrong one when the original may throw: nothing unwinds through hook code,
+and a managed runtime walking the stack for an exception stops at it, so the process ends.
+
+`detour_native_resumable` takes a detour that returns a `NativeOutcome`:
+
+| Outcome | Does |
+| ------| ------|
+| `Resume` | The original runs with the arguments the call was made with |
+| `ResumeWith(values)` | The original runs with these arguments, one `Value` per argument |
+| `Return(value)` | The call returns this value, and the original doesn't run |
+
+For the two resuming outcomes the hook leaves before the original starts. It writes the
+arguments back where the caller passed them (the argument registers, the caller's stack slots,
+and for a struct passed by reference the copy the caller made), restores every register and
+the stack pointer to what they were on entry, and jumps to the original. The original finds
+the caller's return address on the stack and returns to the caller itself, so its return value
+is never handled, whatever its type, and an exception it throws unwinds straight to the
+caller.
+
+```rust
+use std::ffi::c_void;
+use std::hint::black_box;
+use std::panic::catch_unwind;
+use std::ptr::NonNull;
+
+use hooking::native::{Signature, Type, Value};
+use hooking::{HookBuilder, NativeCall, NativeHook, NativeOutcome};
+
+type Average = extern "C-unwind" fn(i64, i64, i64, i64, i64, i64, i64) -> i64;
+
+/// The seventh argument is passed on the stack.
+#[inline(never)]
+extern "C-unwind" fn average(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, unit: i64) -> i64 {
+    if black_box(unit) == 0 {
+        panic!("no unit");
+    }
+    (a + b + c + d + e + f) / 6 / unit
+}
+
+fn main() -> hooking::Result<()> {
+    let call = black_box(average as Average);
+    let signature = Signature::builder().args(vec![Type::I64; 7]).ret(Type::I64).build()?;
+    // Ask before hooking: where this is false the outcomes still work, but
+    // the original is called from inside the hook.
+    assert!(NativeHook::is_frameless_for(&signature));
+
+    let target = NonNull::new(average as *mut c_void).unwrap();
+    let mut hook = unsafe {
+        HookBuilder::at(target).detour_native_resumable(signature, |call: &NativeCall| {
+            let unit: i64 = call.args().get(6);
+            match unit {
+                -1 => NativeOutcome::Return(Value::I64(0)),
+                0 | 1 => NativeOutcome::Resume,
+                _ => {
+                    // Halve the unit, in the caller's stack slot.
+                    let mut arguments: Vec<Value> = (0..7).map(|i| call.args().value(i)).collect();
+                    arguments[6] = Value::I64(unit / 2);
+                    NativeOutcome::ResumeWith(arguments)
+                }
+            }
+        })?
+    };
+    unsafe { hook.apply_hook()? };
+
+    assert_eq!(call(60, 60, 60, 60, 60, 60, -1), 0);
+    assert_eq!(call(60, 60, 60, 60, 60, 60, 1), 60);
+    assert_eq!(call(60, 60, 60, 60, 60, 60, 10), 12);
+    // The original panics with only its caller under it, which catches it.
+    assert!(catch_unwind(|| call(60, 60, 60, 60, 60, 60, 0)).is_err());
+
+    unsafe { hook.remove_hook()? };
+    Ok(())
+}
+```
+
+`NativeHook::is_frameless_for(&signature)` says whether a signature is resumed this way, and
+`hook.is_frameless()` whether a hook is. It is on x86_64, on either host, for every
+non-variadic signature of the System V or Windows x64 convention: scalars in registers or on
+the stack, structs passed in registers, on the stack or by reference, and structs returned in
+registers or through a hidden pointer. It isn't for x86's conventions; there `Resume` and
+`ResumeWith` call the original from inside the hook and return its result.
+
+Such a hook reaches its detour through the trampoline of the save-registers hooks, which uses
+r10 and r11 as a `Hook`'s does. A detour that panics, or whose outcome doesn't fit the
+signature, resumes the call as it was made.
+
 ## Pointer-slot hooks
 
 A `SlotHook` swaps a function pointer instead of patching code: a module's import
@@ -962,6 +1056,11 @@ A `MiniHook` has no trampoline: the target jumps straight to the destination, th
 thunk in the arena only when the destination is more than 2GB away. Its arena code is that
 thunk, the two words, and the relocated original.
 
+A `NativeHook` is a `MiniHook` whose destination is a callback of the `native` crate. One
+that resumes calls with no frame has a `Hook`'s layout instead, and the save-registers
+trampoline as its destination: the detour run there hands the saved arguments to the
+callback, then has the trampoline resume the original or return the callback's value.
+
 A `SavedRegisterHook`'s destination is one of two trampolines built into the library, one per
 calling convention. It saves the convention's argument registers, calls the hook's current
 detour with pointers to them, and then either returns the detour's value to the caller or
@@ -1045,7 +1144,8 @@ fn main() -> hooking::Result<()> {
 - `pattern` hooks the first match only.
 - Hook code has no unwind information, so exceptions and backtraces don't pass through a
   hook's frames. A save-registers hook has none on the stack once it has passed a call through
-  or resumed it at an address; a detour that calls the original itself does.
+  or resumed it at an address, nor has a native hook that resumed one (x86_64); a detour that
+  calls the original itself does.
 - On Linux, a `fork`ed child shares hook code and swapped pages with its parent.
 - Relocated jumps and calls through out-of-reach pointers aren't compatible with hardware
   shadow stacks (CET).
@@ -1075,6 +1175,7 @@ has runnable examples (`cargo run -p hooking --example <name>`, with `--features
 | `save_registers` | x86_64 | `create_save_registers`: rewriting arguments, overriding the return value, and `call_with_saved_regs` |
 | `resume_at` | x86_64 | `DispatchResult::ResumeAt`: running the original from a function resumed at, so its panic unwinds to the caller |
 | `native_detour` | all (`native` feature) | `HookBuilder::detour_native` with a struct passed by value, and `detour_native_typed` with a typed original |
+| `native_resume` | all (`native` feature) | `HookBuilder::detour_native_resumable`: the original run after the hook with a rewritten stack argument, and its panic caught by the caller |
 | `macros` | linux (`macros` feature) | `#[hook]`, with the macro's `original_function()` and `enable_hook`/`disable_hook` |
 | `mini_hook_macro` | linux (`macros` feature) | `#[mini_hook]` on libc's `getpid`, calling the original |
 | `macro_original_function_ptr` | linux x86_64 (`macros` feature) | `#[hook]` reaching the original with `original_function_ptr` instead |

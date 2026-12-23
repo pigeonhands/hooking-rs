@@ -23,6 +23,8 @@ mod kind;
 mod mini;
 #[cfg(feature = "native")]
 mod native_hook;
+#[cfg(all(feature = "native", target_arch = "x86_64"))]
+mod native_resume;
 mod original;
 mod slot;
 mod transaction;
@@ -55,7 +57,8 @@ pub use self::kind::{CreateHook, HookKind};
 pub use self::mini::MiniHook;
 #[cfg(feature = "native")]
 pub use self::native_hook::{
-    NativeCall, NativeDetour, NativeHook, detour_native_typed, detour_native_typed_by_name,
+    NativeCall, NativeDetour, NativeHook, NativeOutcome, detour_native_typed,
+    detour_native_typed_by_name,
 };
 pub use self::original::{Original, OriginalSlot};
 pub use self::slot::SlotHook;

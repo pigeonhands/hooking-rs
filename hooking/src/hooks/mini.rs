@@ -76,6 +76,27 @@ impl MiniHook<'static> {
 }
 
 impl<'a> MiniHook<'a> {
+    /// A mini hook over code laid out as a [`Hook`](super::Hook)'s: its
+    /// patch jumps to that code's trampoline, which stands where a mini
+    /// hook's thunk does.
+    #[cfg(all(feature = "native", target_arch = "x86_64"))]
+    pub(in crate::hooks) fn over_hook_code(
+        data: super::HookData<'a>,
+        patcher: &'a dyn crate::patch::PatchWriter,
+    ) -> Self {
+        Self {
+            placed: data.code.placed,
+            thunk: Some(data.code.trampoline),
+            original: data.code.original,
+            patch: Patch::with_original(
+                patcher,
+                data.target.cast(),
+                data.patch_bytes,
+                data.original_bytes,
+            ),
+        }
+    }
+
     /// The hooked function.
     pub fn target(&self) -> NonNull<c_void> {
         self.patch.target().cast()
@@ -100,6 +121,10 @@ impl<'a> MiniHook<'a> {
     /// The jump to the destination placed in the arena near the target,
     /// when the destination is out of the patch's reach. `None` when the
     /// target jumps straight to the destination.
+    ///
+    /// For a native hook that resumes calls with no frame
+    /// ([`NativeHook::is_frameless`](crate::NativeHook::is_frameless)) it is
+    /// the code that hands the call to the register-saving trampoline.
     pub fn thunk(&self) -> Option<NonNull<c_void>> {
         self.thunk
             .map(|thunk| self.placed.part_ptr(thunk).cast::<c_void>())

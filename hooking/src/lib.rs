@@ -69,7 +69,11 @@
 //!   typed function. The detour is a [`native`] callback, so anything native
 //!   can describe can be hooked: arguments on the stack, structs by value or
 //!   returned through a hidden pointer, and x86's cdecl, stdcall, fastcall
-//!   and thiscall.
+//!   and thiscall. `HookBuilder::detour_native_resumable` takes a detour that
+//!   returns a `NativeOutcome`: on x86-64 its `Resume` and `ResumeWith` let
+//!   the original run after the hook, with the arguments written back where
+//!   the caller put them and nothing of the hook on the stack
+//!   (`NativeHook::is_frameless_for` says for which signatures).
 //! - **Save-registers hooks** (x86-64) — hook a function *without knowing its
 //!   signature*: the trampoline saves the argument registers and calls a
 //!   dispatch that returns a [`DispatchResult`] (pass through, override the
@@ -81,7 +85,9 @@
 //!   ([`DispatchResult::Passthrough`]) or resumed at an address
 //!   ([`DispatchResult::ResumeAt`]) runs with nothing of the hook on the
 //!   stack, so an exception the original throws unwinds straight to its
-//!   caller. See [`DispatchResult`] for which outcomes do.
+//!   caller. See [`DispatchResult`] for which outcomes do. A native hook's
+//!   `NativeOutcome::Resume` and `ResumeWith` are the same for signatures
+//!   with stack arguments and structs.
 //! - **Either calling convention** (x86-64) — the hooks that save registers
 //!   save those of the hooked function's [`RegisterConvention`], the host's
 //!   unless [`HookBuilder::register_convention`] names the other. Both are
@@ -366,7 +372,8 @@ pub use hooks::{
 
 #[cfg(feature = "native")]
 pub use hooks::{
-    NativeCall, NativeDetour, NativeHook, detour_native_typed, detour_native_typed_by_name,
+    NativeCall, NativeDetour, NativeHook, NativeOutcome, detour_native_typed,
+    detour_native_typed_by_name,
 };
 /// The `native` crate a [`NativeHook`]'s signatures and values come from, so
 /// a native hook needs no separate dependency on it.

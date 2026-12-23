@@ -38,6 +38,8 @@ mod win64;
 
 pub use self::convention::RegisterConvention;
 pub(in crate::hooks) use self::hook::Detour;
+#[cfg(feature = "native")]
+pub(in crate::hooks) use self::hook::DetourInCell;
 use self::hook::save_registers_dispatch_shim;
 pub use self::hook::{Dispatch, SavedRegisterHook};
 
