@@ -250,7 +250,8 @@ mod shared_targets {
         stack_second = 44,
         stack_third = 45,
         with_stranger = 46,
-        under = 47
+        under = 47,
+        over = 48
     );
 
     type Batch = unsafe fn(&mut [&mut dyn HookKind]) -> Result<()>;
@@ -426,7 +427,7 @@ mod shared_targets {
         unsafe { bottom.apply_hook().unwrap() };
         let mut stranger = common::hook(&writer, &with_detour(target, &under::HOOKABLE));
         unsafe { stranger.apply_hook().unwrap() };
-        let mut top = common::mini_hook(&writer, &with_detour(target, &stack_third::HOOKABLE));
+        let mut top = common::mini_hook(&writer, &with_detour(target, &over::HOOKABLE));
         unsafe { top.apply_hook().unwrap() };
         let hooked = code_of(target);
 
@@ -446,7 +447,7 @@ mod shared_targets {
         // One that changes itself comes off first, so the rest can follow.
         let mut top_alone = Separate({
             unsafe { top.remove_hook().unwrap() };
-            let mut hook = common::hook(&writer, &with_detour(target, &stack_third::HOOKABLE));
+            let mut hook = common::hook(&writer, &with_detour(target, &over::HOOKABLE));
             unsafe { hook.apply_hook().unwrap() };
             hook
         });
