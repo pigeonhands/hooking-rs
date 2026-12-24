@@ -1,6 +1,6 @@
 [package]
 name = "hooking"
-version = "0.9.2"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 description = "Function hooking (detours) for Linux and Windows on x86_64 and x86"
@@ -26,14 +26,14 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
 facet = { version = "0.50.0-rc.7", optional = true }
-stubbing = { version = "0.1.1", path = "../../stubbing" }
+stubbing = { version = "0.2.0", path = "../../stubbing" }
 thiserror = "2.0.18"
-hooking_macros = { version = "0.7", path = "../hooking_macros/", optional = true}
+hooking_macros = { version = "0.8", path = "../hooking_macros/", optional = true}
 ctor = { version = "1.0.7", optional = true }
-native = { version = "0.1.1", path = "../../native", default-features = false }
+native = { version = "0.2.0", path = "../../native", default-features = false }
 
 [dev-dependencies]
-stubbing = { version = "0.1.1", path = "../../stubbing", features = ["x86-format"] }
+stubbing = { version = "0.2.0", path = "../../stubbing", features = ["x86-format"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.182"

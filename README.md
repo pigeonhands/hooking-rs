@@ -22,8 +22,8 @@ start of a function so calls run your code instead, while the original stays cal
 
 ```toml
 [dependencies]
-hooking = "0.9"
-# hooking = { version = "0.9", features = ["macros", "native"] }
+hooking = "0.10"
+# hooking = { version = "0.10", features = ["macros", "native"] }
 ```
 
 | Feature | Adds |
